@@ -595,6 +595,7 @@ impl ClearPendingArgs {
         let vault = crate::spend::open_vault(&instance, &profile, &phrase, endpoint).await?;
         eprintln!("Syncing Tornado pools before clearing unmined reservations...");
         let cleared = vault
+            .store()
             .clear_pending(self.nonce)
             .await?
             .into_iter()

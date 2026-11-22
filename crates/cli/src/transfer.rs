@@ -534,7 +534,7 @@ async fn from_tornado(plan: &Plan<'_>) -> Result<(), anyhow::Error> {
     let phrase = mnemonic(plan.instance, plan.profile).await?;
     let vault = open_vault(plan.instance, plan.profile, &phrase, plan.endpoint.clone()).await?;
     eprintln!("Syncing Tornado pools...");
-    let held = vault.notes().await?;
+    let held = vault.store().notes().await?;
     let fresh = plan
         .instance
         .fresh_address(plan.profile, &phrase, plan.endpoint.as_ref())

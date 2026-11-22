@@ -158,7 +158,7 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
     let phrase = mnemonic(&instance, &profile).await?;
     let vault = open_vault(&instance, &profile, &phrase, endpoint.clone()).await?;
     eprintln!("Syncing Tornado pools...");
-    let held = vault.notes().await?;
+    let held = vault.store().notes().await?;
     let notes = withdrawal_notes(amount, &held, &asset, chain_id)?;
     ensure_paymaster(&notes)?;
     let fresh = instance

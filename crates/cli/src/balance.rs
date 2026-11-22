@@ -187,12 +187,7 @@ impl BalanceArgs {
             }
         }
 
-        let external = instance.external_signer(&profile).await?.is_some();
-        let tornado = if external {
-            Ok(Vec::new())
-        } else {
-            read_tornado(&instance, &profile, endpoint).await
-        };
+        let tornado = read_tornado(&instance, &profile, endpoint).await;
         let (holdings, tornado_ok) = match tornado {
             Ok(holdings) => (holdings, true),
             Err(error) => {
@@ -210,7 +205,7 @@ impl BalanceArgs {
             .collect();
         let mut totals = balance::totals(&read, assets.len());
         fold_tornado(&assets, &mut totals, &holdings);
-        let tornado_notes = (self.detailed && tornado_ok && !external)
+        let tornado_notes = (self.detailed && tornado_ok)
             .then(|| note_rows(&holdings))
             .transpose()?;
 
@@ -372,9 +367,8 @@ async fn read_tornado(
     profile: &ProfileRecord,
     endpoint: Arc<dyn NetworkEndpoint>,
 ) -> anyhow::Result<Vec<UnspentNote>> {
-    let phrase = crate::spend::mnemonic(instance, profile).await?;
-    let vault = crate::spend::open_vault(instance, profile, &phrase, endpoint).await?;
-    Ok(unspent_holdings(&vault.notes().await?))
+    let notes = instance.open_tornado_notes(profile, endpoint).await?;
+    Ok(unspent_holdings(&notes.notes().await?))
 }
 
 /// Adds unspent Tornado notes to the private column of an asset the profile already shows.

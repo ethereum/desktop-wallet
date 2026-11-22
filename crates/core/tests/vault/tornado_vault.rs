@@ -42,7 +42,7 @@ async fn test_tornado_vault() -> Result<(), Box<dyn std::error::Error>> {
     let deposit_calls = vault.deposit(&pool).await?;
     send_calls(&provider, &deposit_calls).await?;
 
-    let notes = vault.notes().await?;
+    let notes = vault.store().notes().await?;
     assert_eq!(notes.len(), 1, "Expected one note after a single deposit");
     let note = &notes[0];
     assert_eq!(note.pool, pool);
@@ -66,7 +66,7 @@ async fn test_tornado_vault() -> Result<(), Box<dyn std::error::Error>> {
         target_balance_before + U256::from(pool.amount_wei),
         "Expected withdraw target to receive the note's denomination"
     );
-    let notes = vault.notes().await?;
+    let notes = vault.store().notes().await?;
     assert!(notes[0].spent, "Expected the note to be spent");
 
     Ok(())

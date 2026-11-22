@@ -184,7 +184,7 @@ async fn recovery_preserves_pending_reservations_and_never_rewinds_nonce() {
         .await
         .unwrap();
     vault.recover(std::slice::from_ref(&pool)).await.unwrap();
-    let notes = vault.pool_db(&pool).notes().await.unwrap();
+    let notes = vault.store().pool_db(&pool).notes().await.unwrap();
     assert_eq!(notes.len(), 2);
     assert!(notes.iter().all(|note| note.leaf_index.is_none()));
     assert_eq!(db.next_nonce().await.unwrap(), 2);
@@ -304,6 +304,7 @@ async fn separate_processes_do_not_reuse_nonces_or_overwrite_pending_notes() {
     let db = Arc::new(FileDatabase::open(dir.path()).unwrap());
     assert_eq!(db.next_nonce().await.unwrap(), 32);
     let notes = vault(db)
+        .store()
         .pool_db(&Pool::ETHEREUM_ETHER_01)
         .notes()
         .await
