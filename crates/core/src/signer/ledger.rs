@@ -72,6 +72,21 @@ impl LedgerAccount {
         Ok(Self { signer })
     }
 
+    /// Connects to the first Ledger found, at the Tornado note key of `profile_index`.
+    ///
+    /// Each note is a typed-data signature, which the Ethereum app signs only with Blind signing
+    /// enabled in its settings.
+    ///
+    /// # Errors
+    /// As [`Self::connect`].
+    pub async fn connect_note_signer(
+        profile_index: u32,
+    ) -> Result<LedgerSigner, LedgerAccountError> {
+        LedgerSigner::new(note_path(profile_index)?, None)
+            .await
+            .map_err(device_error)
+    }
+
     /// The device's address at `m/44'/60'/0'/0/0`, which tells one seed from another.
     ///
     /// # Errors
@@ -221,14 +236,27 @@ fn is_not_ready(error: &LedgerError) -> bool {
 }
 
 fn standard_path(address_index: u32, profile_index: u32) -> Result<HDPath, LedgerAccountError> {
-    for index in [address_index, profile_index] {
-        if index >= HARDENED {
-            return Err(LedgerAccountError::Index(index));
-        }
-    }
+    check_unhardened(address_index)?;
+    check_unhardened(profile_index)?;
     Ok(HDPath::Other(format!(
         "m/44'/60'/{profile_index}'/0/{address_index}"
     )))
+}
+
+/// The phrase profile's note path `m/29795'/1'`, moved under the profile's account because the
+/// Ethereum app only derives keys below `44'/60'`.
+fn note_path(profile_index: u32) -> Result<HDPath, LedgerAccountError> {
+    check_unhardened(profile_index)?;
+    Ok(HDPath::Other(format!(
+        "m/44'/60'/{profile_index}'/29795'/1'"
+    )))
+}
+
+fn check_unhardened(index: u32) -> Result<(), LedgerAccountError> {
+    if index >= HARDENED {
+        return Err(LedgerAccountError::Index(index));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -283,6 +311,11 @@ mod tests {
     #[test]
     fn the_standard_path_puts_the_profile_before_the_address() {
         assert_eq!(standard_path(2, 1).unwrap().to_string(), "m/44'/60'/1'/0/2");
+    }
+
+    #[test]
+    fn the_note_path_branches_off_the_profile_account() {
+        assert_eq!(note_path(3).unwrap().to_string(), "m/44'/60'/3'/29795'/1'");
     }
 
     #[test]
