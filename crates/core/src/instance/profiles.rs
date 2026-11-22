@@ -15,19 +15,16 @@ use crate::{
 
 impl Instance {
     /// Opens Tornado with the profile's saved pool policy. Commands need no pool options.
-    pub async fn open_tornado_vault(
+    pub async fn open_tornado_vault<S: alloy_signer::Signer + Send + Sync>(
         &self,
         profile: &ProfileRecord,
-        key: alloy_signer::k256::ecdsa::SigningKey,
+        signer: S,
         endpoint: std::sync::Arc<dyn NetworkEndpoint>,
-    ) -> Result<
-        crate::vault::tornadocash::TornadoVault<alloy_signer_local::PrivateKeySigner>,
-        InstanceError,
-    > {
+    ) -> Result<crate::vault::tornadocash::TornadoVault<S>, InstanceError> {
         use crate::vault::tornadocash::TornadoVault;
         let indexer = self.indexer_config().await?;
         let vault = TornadoVault::open(
-            key,
+            signer,
             self.tornado_database(profile),
             endpoint,
             indexer.effective_url(),
@@ -350,7 +347,11 @@ mod tests {
                 .keychain_key(profile.profile_index)
                 .unwrap();
             let vault = instance
-                .open_tornado_vault(&profile, key, mocked_provider(&mock))
+                .open_tornado_vault(
+                    &profile,
+                    alloy_signer_local::PrivateKeySigner::from_signing_key(key),
+                    mocked_provider(&mock),
+                )
                 .await
                 .unwrap();
             let plan = vault.deposit_pools(amount).await;

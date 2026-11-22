@@ -1,7 +1,7 @@
 use alloy_primitives::Address;
 use serde::{Deserialize, Serialize};
 
-use crate::signer::ledger::{LedgerAccount, LedgerAccountError};
+use crate::signer::ledger::{LedgerAccount, LedgerAccountError, LedgerNoteSigner};
 
 pub mod db;
 
@@ -35,5 +35,21 @@ impl ExternalSignerRecord {
             return Err(LedgerAccountError::WrongDevice);
         }
         Ok(account)
+    }
+
+    /// Connects to the signer for the Tornado note key of `profile_index`.
+    ///
+    /// # Errors
+    /// As [`Self::connect`].
+    pub async fn connect_notes(
+        &self,
+        profile_index: u32,
+    ) -> Result<LedgerNoteSigner, LedgerAccountError> {
+        let ExternalSigner::Ledger { identity } = self.signer;
+        let signer = LedgerNoteSigner::connect(profile_index).await?;
+        if signer.identity().await? != identity {
+            return Err(LedgerAccountError::WrongDevice);
+        }
+        Ok(signer)
     }
 }

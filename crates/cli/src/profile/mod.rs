@@ -107,7 +107,7 @@ pub struct ImportArgs {
     phrase_file: Option<PathBuf>,
     /// Create the profile on a connected Ledger instead of a recovery phrase. Unlock it and
     /// open its Ethereum app first.
-    #[arg(long, conflicts_with_all = ["phrase_file", "tornado_gap_limit", "no_extended_pools"])]
+    #[arg(long, conflicts_with = "phrase_file")]
     ledger: bool,
     /// Profile index to create. Defaults to 0.
     #[arg(long, hide_short_help = true, default_value_t = 0)]
@@ -457,11 +457,7 @@ impl ImportArgs {
                 address: address.to_string(),
             })
             .collect();
-        let tornado_notes = if self.ledger {
-            None
-        } else {
-            recover_tornado(&instance, &profile, self.tornado_gap_limit).await
-        };
+        let tornado_notes = recover_tornado(&instance, &profile, self.tornado_gap_limit).await;
         ImportReport {
             profile: ProfileSummary::load(&instance, &profile).await?,
             addresses,
@@ -480,11 +476,7 @@ impl ImportArgs {
         eprintln!("Recovery phrase entered; importing profile...");
         let name = prompt_profile_name(self.name.clone(), input)?;
         let (_, profile) = instance.import_profile(phrase, self.index, name).await?;
-        if self.no_extended_pools {
-            instance
-                .set_profile_use_extended_pools(&profile, false)
-                .await?;
-        }
+        self.apply_pool_choice(instance, &profile).await?;
         let scan = scan(instance, &profile, None).await;
         let first = instance.standard_address(&profile, 0).await?;
         let added = instance
@@ -509,6 +501,7 @@ impl ImportArgs {
         let (_, profile) = instance
             .import_external_profile(ExternalSigner::Ledger { identity }, self.index, name)
             .await?;
+        self.apply_pool_choice(instance, &profile).await?;
         let scan = scan(instance, &profile, Some(&ledger)).await;
         let added = instance
             .add_scanned_address_vaults(&profile, scan.as_ref(), ledger.address())
@@ -518,6 +511,19 @@ impl ImportArgs {
             next_unused: scan.map(|scan| scan.next_unused),
             added,
         })
+    }
+
+    async fn apply_pool_choice(
+        &self,
+        instance: &Instance,
+        profile: &ProfileRecord,
+    ) -> Result<(), anyhow::Error> {
+        if self.no_extended_pools {
+            instance
+                .set_profile_use_extended_pools(profile, false)
+                .await?;
+        }
+        Ok(())
     }
 
     fn phrase(&self, input: Input) -> Result<Zeroizing<String>, anyhow::Error> {
@@ -549,28 +555,21 @@ impl RescanArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
         let profile = self.profile.resolve(&instance, global.input()).await?;
-
-        if self.tornado_gap_limit.is_some() {
-            ensure_phrase(&instance, &profile, NO_EXTERNAL_TORNADO).await?;
-        }
         let endpoint = instance.rpc().await?;
-        let (added, tornado_notes) =
-            if let Some(external) = instance.external_signer(&profile).await? {
-                let ledger = connect_signer(&external, 0, profile.profile_index).await?;
-                let scan = scan_on(&instance, &profile, Some(&ledger), endpoint.as_ref()).await?;
-                let added = instance
-                    .add_scanned_address_vaults(&profile, Some(&scan), ledger.address())
-                    .await?;
-                (added, None)
-            } else {
-                let scan = scan_on(&instance, &profile, None, endpoint.as_ref()).await?;
-                let first = instance.standard_address(&profile, 0).await?;
-                let added = instance
-                    .add_scanned_address_vaults(&profile, Some(&scan), first)
-                    .await?;
-                let notes = recover_tornado(&instance, &profile, self.tornado_gap_limit).await;
-                (added, notes)
-            };
+        let added = if let Some(external) = instance.external_signer(&profile).await? {
+            let ledger = connect_signer(&external, 0, profile.profile_index).await?;
+            let scan = scan_on(&instance, &profile, Some(&ledger), endpoint.as_ref()).await?;
+            instance
+                .add_scanned_address_vaults(&profile, Some(&scan), ledger.address())
+                .await?
+        } else {
+            let scan = scan_on(&instance, &profile, None, endpoint.as_ref()).await?;
+            let first = instance.standard_address(&profile, 0).await?;
+            instance
+                .add_scanned_address_vaults(&profile, Some(&scan), first)
+                .await?
+        };
+        let tornado_notes = recover_tornado(&instance, &profile, self.tornado_gap_limit).await;
         RescanReport {
             profile: ProfileSummary::load(&instance, &profile).await?,
             added: added
@@ -780,23 +779,20 @@ async fn recover_tornado(
 ) -> Option<u32> {
     let recovered: Result<u32, anyhow::Error> = async {
         let endpoint = instance.rpc().await?;
-        let phrase = crate::spend::mnemonic(instance, profile).await?;
-        let vault = crate::spend::open_vault(instance, profile, &phrase, endpoint).await?;
-        eprintln!("Recovering Tornado notes...");
-        let recovery =
-            vault.recover_chain_with_gap_and_progress(gap_limit, |index, total, pool| {
-                eprintln!("Syncing Tornado pool {index}/{total}: {pool}");
-            });
-        tokio::pin!(recovery);
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
-        heartbeat.tick().await;
-        let count = loop {
-            tokio::select! {
-                result = &mut recovery => break result?,
-                _ = heartbeat.tick() => eprintln!("Still recovering Tornado notes..."),
-            }
-        };
-        Ok(u32::try_from(count)?)
+        if let Some(external) = instance.external_signer(profile).await? {
+            eprintln!("Connecting to the hardware wallet for Tornado notes...");
+            let signer = external.connect_notes(profile.profile_index).await?;
+            let vault = instance
+                .open_tornado_vault(profile, signer, endpoint)
+                .await?;
+            eprintln!("Recovering Tornado notes; confirm each note signature on the Ledger...");
+            recover_chain(&vault, gap_limit).await
+        } else {
+            let phrase = crate::spend::mnemonic(instance, profile).await?;
+            let vault = crate::spend::open_vault(instance, profile, &phrase, endpoint).await?;
+            eprintln!("Recovering Tornado notes...");
+            recover_chain(&vault, gap_limit).await
+        }
     }
     .await;
     match recovered {
@@ -806,6 +802,25 @@ async fn recover_tornado(
             None
         }
     }
+}
+
+async fn recover_chain<S: alloy_signer::Signer + Send + Sync>(
+    vault: &edw_core::vault::tornadocash::TornadoVault<S>,
+    gap_limit: Option<u64>,
+) -> Result<u32, anyhow::Error> {
+    let recovery = vault.recover_chain_with_gap_and_progress(gap_limit, |index, total, pool| {
+        eprintln!("Syncing Tornado pool {index}/{total}: {pool}");
+    });
+    tokio::pin!(recovery);
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
+    heartbeat.tick().await;
+    let count = loop {
+        tokio::select! {
+            result = &mut recovery => break result?,
+            _ = heartbeat.tick() => eprintln!("Still recovering Tornado notes..."),
+        }
+    };
+    Ok(u32::try_from(count)?)
 }
 
 fn tornado_count_line(count: u32) -> String {
