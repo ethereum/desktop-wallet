@@ -2,7 +2,7 @@ use alloy_consensus::SignableTransaction;
 use alloy_dyn_abi::TypedData;
 use alloy_eips::eip7702::Authorization;
 use alloy_network::TxSigner;
-use alloy_primitives::{Address, Signature};
+use alloy_primitives::{Address, B256, ChainId, Signature};
 use alloy_signer::Signer as AlloySigner;
 use alloy_signer_ledger::{
     HDPath, LedgerError, LedgerSigner,
@@ -11,6 +11,7 @@ use alloy_signer_ledger::{
         transports::native::NativeTransportError,
     },
 };
+use alloy_sol_types::{Eip712Domain, SolStruct};
 
 use crate::{
     mnemonic::{
@@ -33,6 +34,14 @@ pub struct LedgerAccount {
     signer: LedgerSigner,
 }
 
+/// The Tornado note key of one profile on a connected Ledger running the Ethereum app.
+///
+/// Every note signature waits for confirmation on the device, and the Ethereum app signs one
+/// only with Blind signing turned on in its settings.
+pub struct LedgerNoteSigner {
+    signer: LedgerSigner,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerAccountError {
     #[error(transparent)]
@@ -43,6 +52,8 @@ pub enum LedgerAccountError {
     Signing(#[source] alloy_signer::Error),
     #[error("rejected on the Ledger")]
     Rejected,
+    #[error("the Ledger refused to sign; turn on Blind signing in its Ethereum app settings")]
+    BlindSigningOff,
     #[error("the connected Ledger is not the one this profile was created from")]
     WrongDevice,
     #[error("derivation index {0} is too large; it must be below 2^31")]
@@ -72,27 +83,12 @@ impl LedgerAccount {
         Ok(Self { signer })
     }
 
-    /// Connects to the first Ledger found, at the Tornado note key of `profile_index`.
-    ///
-    /// Each note is a typed-data signature, which the Ethereum app signs only with Blind signing
-    /// enabled in its settings.
-    ///
-    /// # Errors
-    /// As [`Self::connect`].
-    pub async fn connect_note_signer(
-        profile_index: u32,
-    ) -> Result<LedgerSigner, LedgerAccountError> {
-        LedgerSigner::new(note_path(profile_index)?, None)
-            .await
-            .map_err(device_error)
-    }
-
     /// The device's address at `m/44'/60'/0'/0/0`, which tells one seed from another.
     ///
     /// # Errors
     /// As [`Self::standard_address`].
     pub async fn identity(&self) -> Result<Address, LedgerAccountError> {
-        self.standard_address(0, 0).await
+        identity(&self.signer).await
     }
 
     /// Reads a standard address from the device, without a prompt on it.
@@ -132,6 +128,57 @@ impl LedgerAccount {
             },
         )
         .await
+    }
+}
+
+impl LedgerNoteSigner {
+    /// Connects to the first Ledger found, at the note key of `profile_index`.
+    ///
+    /// # Errors
+    /// As [`LedgerAccount::connect`].
+    pub async fn connect(profile_index: u32) -> Result<Self, LedgerAccountError> {
+        let signer = LedgerSigner::new(note_path(profile_index)?, None)
+            .await
+            .map_err(device_error)?;
+        Ok(Self { signer })
+    }
+
+    /// As [`LedgerAccount::identity`].
+    ///
+    /// # Errors
+    /// As [`LedgerAccount::standard_address`].
+    pub async fn identity(&self) -> Result<Address, LedgerAccountError> {
+        identity(&self.signer).await
+    }
+}
+
+#[async_trait::async_trait]
+impl AlloySigner for LedgerNoteSigner {
+    async fn sign_hash(&self, hash: &B256) -> alloy_signer::Result<Signature> {
+        self.signer.sign_hash(hash).await
+    }
+
+    async fn sign_typed_data<T: SolStruct + Send + Sync>(
+        &self,
+        payload: &T,
+        domain: &Eip712Domain,
+    ) -> alloy_signer::Result<Signature> {
+        self.signer
+            .sign_typed_data(payload, domain)
+            .await
+            .map_err(|error| alloy_signer::Error::other(typed_data_error(error)))
+    }
+
+    fn address(&self) -> Address {
+        AlloySigner::address(&self.signer)
+    }
+
+    fn chain_id(&self) -> Option<ChainId> {
+        AlloySigner::chain_id(&self.signer)
+    }
+
+    fn set_chain_id(&mut self, chain_id: Option<ChainId>) {
+        AlloySigner::set_chain_id(&mut self.signer, chain_id);
     }
 }
 
@@ -194,18 +241,38 @@ impl From<LedgerAccountError> for SignerError {
     }
 }
 
-/// The Ethereum app answers a denial on the device with status `0x6985`.
-fn signing_error(error: alloy_signer::Error) -> LedgerAccountError {
-    let device = match &error {
+async fn identity(signer: &LedgerSigner) -> Result<Address, LedgerAccountError> {
+    signer
+        .get_address_with_path(&standard_path(0, 0)?)
+        .await
+        .map_err(device_error)
+}
+
+fn device_failure(error: &alloy_signer::Error) -> Option<&LedgerError> {
+    match error {
         alloy_signer::Error::Other(source) => source.downcast_ref::<LedgerError>(),
         _ => None,
-    };
-    match device {
+    }
+}
+
+/// The Ethereum app answers a denial on the device with status `0x6985`.
+fn signing_error(error: alloy_signer::Error) -> LedgerAccountError {
+    match device_failure(&error) {
         Some(LedgerError::LedgerError(TransportError::BadRetcode(
             APDUResponseCodes::ConditionsNotSatisfied,
         ))) => LedgerAccountError::Rejected,
         Some(device) if is_not_ready(device) => LedgerAccountError::NotReady,
         _ => LedgerAccountError::Signing(error),
+    }
+}
+
+/// The Ethereum app answers typed data with status `0x6A80` while Blind signing is off.
+fn typed_data_error(error: alloy_signer::Error) -> LedgerAccountError {
+    match device_failure(&error) {
+        Some(LedgerError::LedgerError(TransportError::BadRetcode(
+            APDUResponseCodes::InvalidData,
+        ))) => LedgerAccountError::BlindSigningOff,
+        _ => signing_error(error),
     }
 }
 
@@ -274,6 +341,13 @@ mod tests {
         )));
 
         assert!(matches!(error, SignerError::Rejected));
+    }
+
+    #[test]
+    fn typed_data_refused_as_invalid_is_blind_signing_off() {
+        let error = typed_data_error(device_status(APDUResponseCodes::InvalidData));
+
+        assert!(matches!(error, LedgerAccountError::BlindSigningOff));
     }
 
     #[test]

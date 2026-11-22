@@ -202,7 +202,10 @@ pub async fn open_vault(
     endpoint: Arc<dyn NetworkEndpoint>,
 ) -> Result<TornadoVault<alloy_signer_local::PrivateKeySigner>, anyhow::Error> {
     let key = mnemonic.keychain_key(profile.profile_index)?;
-    Ok(instance.open_tornado_vault(profile, key, endpoint).await?)
+    let signer = PrivateKeySigner::from_signing_key(key);
+    Ok(instance
+        .open_tornado_vault(profile, signer, endpoint)
+        .await?)
 }
 
 pub fn confirm(input: Input, consent: &Consent, summary: &str) -> Result<bool, anyhow::Error> {

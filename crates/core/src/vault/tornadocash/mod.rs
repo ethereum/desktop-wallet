@@ -1,8 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use alloy_primitives::{Address, B256, U256};
-use alloy_signer::{Signer, k256::ecdsa::SigningKey};
-use alloy_signer_local::PrivateKeySigner;
+use alloy_signer::Signer;
 use alloy_sol_types::{SolCall, sol};
 pub use amount::{
     AmountError, PoolSelection, SUPPORTED_ASSETS, cover_notes, denominations, deposit_pools,
@@ -134,29 +133,27 @@ pub enum TornadoVaultError {
     UnsupportedVaultId(VaultId),
 }
 
-impl TornadoVault<PrivateKeySigner> {
-    /// A vault whose notes come from `signing_key`. Pools sync from `indexer_url` when it is set,
+impl<S: Signer + Send + Sync> TornadoVault<S> {
+    /// A vault whose notes come from `signer`. Pools sync from `indexer_url` when it is set,
     /// then the endpoint.
     ///
     /// # Errors
     /// Returns an error if the Saga client cannot be obtained.
     pub fn open(
-        signing_key: SigningKey,
+        signer: S,
         db: Arc<dyn Database>,
         endpoint: Arc<dyn NetworkEndpoint>,
         indexer_url: Option<&str>,
     ) -> Result<Self, TornadoVaultError> {
         let syncer = ChainedSyncer::tornado(endpoint.clone(), indexer_url)?;
         Ok(Self::with_syncer(
-            PrivateKeySigner::from_signing_key(signing_key),
+            signer,
             db,
             endpoint,
             DynSyncer::new(syncer),
         ))
     }
-}
 
-impl<S: Signer + Send + Sync> TornadoVault<S> {
     pub async fn deposit_pools(&self, amount: U256) -> Result<Vec<Pool>, TornadoVaultError> {
         Ok(deposit_pools_with_selection(
             amount,

@@ -2706,6 +2706,7 @@ name = "edw-cli"
 version = "0.0.1"
 dependencies = [
  "alloy-primitives",
+ "alloy-signer",
  "alloy-signer-local",
  "anyhow",
  "async-trait",
