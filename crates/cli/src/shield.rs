@@ -245,10 +245,12 @@ async fn plan_pools(
     };
     let pools = if let Some(denominations) = &denominations {
         vault
+            .store()
             .deposit_pools_for_asset_denominations(denominations, asset)
             .await?
     } else {
         vault
+            .store()
             .deposit_pools_for_asset(
                 requested.ok_or_else(|| failure::usage("shield amount is required"))?,
                 asset,

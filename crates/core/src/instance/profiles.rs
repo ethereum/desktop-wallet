@@ -32,6 +32,21 @@ impl Instance {
         Ok(vault.with_pool_selection(self.profile_pool_selection(profile).await?))
     }
 
+    /// Opens the profile's Tornado notes for reading, with no signer.
+    pub async fn open_tornado_notes(
+        &self,
+        profile: &ProfileRecord,
+        endpoint: std::sync::Arc<dyn NetworkEndpoint>,
+    ) -> Result<crate::vault::tornadocash::TornadoNoteStore, InstanceError> {
+        let indexer = self.indexer_config().await?;
+        let store = crate::vault::tornadocash::TornadoNoteStore::open(
+            self.tornado_database(profile),
+            endpoint,
+            indexer.effective_url(),
+        )?;
+        Ok(store.with_pool_selection(self.profile_pool_selection(profile).await?))
+    }
+
     /// The pool selection [`Self::open_tornado_vault`] gives the profile's vault.
     pub async fn profile_pool_selection(
         &self,
@@ -354,7 +369,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let plan = vault.deposit_pools(amount).await;
+            let plan = vault.store().deposit_pools(amount).await;
             assert_eq!(plan.is_ok(), preference.unwrap_or(true));
         }
     }
