@@ -5,15 +5,11 @@ use alloy_network::{
 };
 use alloy_primitives::{Address, TxHash, U256};
 use alloy_rpc_types_eth::{TransactionReceipt, TransactionRequest};
-use alloy_signer::Signer as AlloySigner;
-use alloy_signer_local::PrivateKeySigner;
 use alloy_transport::TransportError;
 use kohaku_userop_kit::{
     UserOperationRequest,
     bundler::{Bundler, PrepareUserOperationError},
-    smart_account::{
-        Call as UserOpCall, SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08, Simple7702Account,
-    },
+    smart_account::{Call as UserOpCall, Simple7702Account},
 };
 
 use crate::{
@@ -23,6 +19,7 @@ use crate::{
     network::endpoint::NetworkEndpointError,
     prelude::*,
     signer::{Signer, SignerError},
+    user_operation,
 };
 
 /// How long to wait for a submitted transaction to be mined.
@@ -302,7 +299,7 @@ async fn wait_mined(
 /// configured, the bundler rejects the operation, or the included operation reverts.
 pub async fn submit_user_operation(
     endpoint: &dyn NetworkEndpoint,
-    signer: &PrivateKeySigner,
+    signer: &dyn Signer,
     calls: &[Call],
     bundler_urls: &[Url],
 ) -> Result<SubmittedUserOperation, BroadcastError> {
@@ -313,14 +310,10 @@ pub async fn submit_user_operation(
         return Err(BroadcastError::NoProvider);
     };
     let chain_id = endpoint.network_id().await?;
-    let owner = AlloySigner::address(signer);
-    let account = Simple7702Account::new(
-        provider,
-        owner,
-        SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08,
-        chain_id,
-    )
-    .redelegate();
+    let owner = signer.address();
+    let current = endpoint.delegation_of(owner).await?;
+    let implementation = user_operation::implementation(signer, current);
+    let account = Simple7702Account::new(provider, owner, implementation, chain_id).redelegate();
     let user_calls = calls
         .iter()
         .map(|call| UserOpCall {
@@ -333,10 +326,7 @@ pub async fn submit_user_operation(
     let signable_operation = bundlers
         .prepare(&account, UserOperationRequest::new().with_calls(user_calls))
         .await?;
-    let signed_operation = signable_operation
-        .sign(signer)
-        .await
-        .map_err(|error| BroadcastError::Signature(error.to_string()))?;
+    let signed_operation = user_operation::sign(&signable_operation, signer).await?;
     let pending_user_operation = bundlers.send_user_operation(&signed_operation).await?;
     let hash = pending_user_operation.hash();
     let bundler = bundlers.accepted_url();

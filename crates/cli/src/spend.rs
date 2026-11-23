@@ -13,7 +13,12 @@ use edw_core::{
     mnemonic::Mnemonic,
     network::NetworkEndpoint,
     profile::ProfileRecord,
-    signer::{Signer, ledger::LedgerAccount, simple::SimpleSigner},
+    signer::{
+        Signer,
+        ledger::{LedgerAccount, LedgerDevice},
+        note::NoteSigner,
+        simple::SimpleSigner,
+    },
     vault::tornadocash::{
         Asset, IncludedWithdrawal, PaymasterWithdrawal, PaymasterWithdrawalRequest,
         QuotedWithdrawal, SUPPORTED_ASSETS, TornadoNote, TornadoVault, WithdrawalCost,
@@ -28,21 +33,22 @@ use crate::{
     input::{Choice, Input},
 };
 
-pub const NO_EXTERNAL_TORNADO: &str = "and Tornado does not work with a hardware wallet yet";
-
 pub struct Account {
     pub index: u32,
     pub address: Address,
     pub signer: Arc<dyn Signer>,
-    pub key: PrivateKeySigner,
+}
+
+/// A profile's keys for one command: its recovery phrase, or one connection to its device.
+pub enum Keys {
+    Phrase(Mnemonic),
+    Device(LedgerDevice),
 }
 
 pub struct ShieldedWithdrawal<'a> {
-    pub phrase: &'a Mnemonic,
-    pub profile_index: u32,
+    pub owner: Arc<dyn Signer>,
     pub endpoint: &'a dyn NetworkEndpoint,
-    pub vault: &'a TornadoVault<PrivateKeySigner>,
-    pub fresh_index: u32,
+    pub vault: &'a TornadoVault<NoteSigner>,
     pub notes: &'a [TornadoNote],
     pub forward_to: Option<Address>,
     pub tail_calls: &'a [Call],
@@ -120,6 +126,64 @@ impl AmountArgs {
     }
 }
 
+impl Keys {
+    pub async fn open(instance: &Instance, profile: &ProfileRecord) -> Result<Self, anyhow::Error> {
+        match instance.external_signer(profile).await? {
+            Some(external) => {
+                eprintln!("Connecting to the hardware wallet...");
+                Ok(Self::Device(external.connect_device().await?))
+            }
+            None => Ok(Self::Phrase(mnemonic(instance, profile).await?)),
+        }
+    }
+
+    pub async fn account(&self, profile_index: u32, index: u32) -> Result<Account, anyhow::Error> {
+        match self {
+            Self::Phrase(phrase) => account_at(phrase, profile_index, index),
+            Self::Device(device) => {
+                let account = device.account(index, profile_index).await?;
+                Ok(Account {
+                    index,
+                    address: account.address(),
+                    signer: Arc::new(account),
+                })
+            }
+        }
+    }
+
+    pub async fn fresh_address(
+        &self,
+        instance: &Instance,
+        profile: &ProfileRecord,
+        endpoint: &dyn NetworkEndpoint,
+    ) -> Result<FreshAddress, anyhow::Error> {
+        match self {
+            Self::Phrase(phrase) => Ok(instance.fresh_address(profile, phrase, endpoint).await?),
+            Self::Device(device) => {
+                let reader = &device.account(0, profile.profile_index).await?;
+                instance
+                    .fresh_address_with(profile, endpoint, |index| async move {
+                        Ok::<_, anyhow::Error>(
+                            reader
+                                .standard_address(index, profile.profile_index)
+                                .await?,
+                        )
+                    })
+                    .await
+            }
+        }
+    }
+
+    async fn note_signer(&self, profile_index: u32) -> Result<NoteSigner, anyhow::Error> {
+        Ok(match self {
+            Self::Phrase(phrase) => NoteSigner::Phrase(PrivateKeySigner::from_signing_key(
+                phrase.keychain_key(profile_index)?,
+            )),
+            Self::Device(device) => NoteSigner::Ledger(device.note_signer(profile_index).await?),
+        })
+    }
+}
+
 pub async fn mnemonic(
     instance: &Instance,
     profile: &ProfileRecord,
@@ -159,14 +223,11 @@ pub fn account_at(
     profile_index: u32,
     index: u32,
 ) -> Result<Account, anyhow::Error> {
-    let key = mnemonic.standard_address_key(index, profile_index)?;
-    let signer = SimpleSigner::from_key(key.clone());
-    let key = PrivateKeySigner::from_signing_key(key);
+    let signer = SimpleSigner::from_key(mnemonic.standard_address_key(index, profile_index)?);
     Ok(Account {
         index,
         address: signer.address(),
         signer: Arc::new(signer),
-        key,
     })
 }
 
@@ -198,11 +259,10 @@ pub fn recipient_address(text: &str) -> Result<Address, anyhow::Error> {
 pub async fn open_vault(
     instance: &Instance,
     profile: &ProfileRecord,
-    mnemonic: &Mnemonic,
+    keys: &Keys,
     endpoint: Arc<dyn NetworkEndpoint>,
-) -> Result<TornadoVault<alloy_signer_local::PrivateKeySigner>, anyhow::Error> {
-    let key = mnemonic.keychain_key(profile.profile_index)?;
-    let signer = PrivateKeySigner::from_signing_key(key);
+) -> Result<TornadoVault<NoteSigner>, anyhow::Error> {
+    let signer = keys.note_signer(profile.profile_index).await?;
     Ok(instance
         .open_tornado_vault(profile, signer, endpoint)
         .await?)
@@ -261,22 +321,17 @@ pub async fn submit_shielded(
 
 pub async fn quote_shielded(
     withdrawal: ShieldedWithdrawal<'_>,
-) -> Result<QuotedWithdrawal<'_, PrivateKeySigner>, anyhow::Error> {
+) -> Result<QuotedWithdrawal<'_, NoteSigner>, anyhow::Error> {
     let chain_id = withdrawal.endpoint.network_id().await?;
     let provider = withdrawal
         .endpoint
         .provider()
         .context("this endpoint cannot submit a user operation")?;
-    let owner = PrivateKeySigner::from_signing_key(
-        withdrawal
-            .phrase
-            .standard_address_key(withdrawal.fresh_index, withdrawal.profile_index)?,
-    );
     let bundlers = BundlerList::from_urls(withdrawal.bundler_urls)?;
     Ok(quote_paymaster_withdrawal(PaymasterWithdrawalRequest {
         vault: withdrawal.vault,
         provider,
-        owner,
+        owner: withdrawal.owner,
         asset: withdrawal.asset,
         tail_calls: withdrawal.tail_calls,
         notes: withdrawal.notes,

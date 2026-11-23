@@ -14,7 +14,10 @@ use edw_core::{
     mnemonic::scan::EoaScan,
     network::NetworkEndpoint,
     profile::ProfileRecord,
-    signer::{Signer, ledger::LedgerAccount},
+    signer::{
+        Signer,
+        ledger::{LedgerAccount, LedgerDevice},
+    },
 };
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -25,7 +28,7 @@ use crate::{
     report::Report,
     secret_file,
     session::SessionFile,
-    spend::{NO_EXTERNAL_TORNADO, connect_signer, ensure_phrase},
+    spend::{Keys, connect_signer, ensure_phrase},
     unlock,
 };
 
@@ -496,8 +499,9 @@ impl ImportArgs {
     ) -> Result<Imported, anyhow::Error> {
         let name = prompt_profile_name(self.name.clone(), input)?;
         eprintln!("Connecting to the Ledger...");
-        let ledger = LedgerAccount::connect(0, self.index).await?;
-        let identity = ledger.identity().await?;
+        let device = LedgerDevice::connect().await?;
+        let identity = device.identity().await?;
+        let ledger = device.account(0, self.index).await?;
         let (_, profile) = instance
             .import_external_profile(ExternalSigner::Ledger { identity }, self.index, name)
             .await?;
@@ -589,13 +593,10 @@ impl ClearPendingArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
         let profile = self.profile.resolve(&instance, global.input()).await?;
-        ensure_phrase(&instance, &profile, NO_EXTERNAL_TORNADO).await?;
-        let phrase = crate::spend::mnemonic(&instance, &profile).await?;
         let endpoint = instance.rpc().await?;
-        let vault = crate::spend::open_vault(&instance, &profile, &phrase, endpoint).await?;
+        let notes = instance.open_tornado_notes(&profile, endpoint).await?;
         eprintln!("Syncing Tornado pools before clearing unmined reservations...");
-        let cleared = vault
-            .store()
+        let cleared = notes
             .clear_pending(self.nonce)
             .await?
             .into_iter()
@@ -780,20 +781,14 @@ async fn recover_tornado(
 ) -> Option<u32> {
     let recovered: Result<u32, anyhow::Error> = async {
         let endpoint = instance.rpc().await?;
-        if let Some(external) = instance.external_signer(profile).await? {
-            eprintln!("Connecting to the hardware wallet for Tornado notes...");
-            let signer = external.connect_notes(profile.profile_index).await?;
-            let vault = instance
-                .open_tornado_vault(profile, signer, endpoint)
-                .await?;
-            eprintln!("Recovering Tornado notes; confirm each note signature on the Ledger...");
-            recover_chain(&vault, gap_limit).await
-        } else {
-            let phrase = crate::spend::mnemonic(instance, profile).await?;
-            let vault = crate::spend::open_vault(instance, profile, &phrase, endpoint).await?;
-            eprintln!("Recovering Tornado notes...");
-            recover_chain(&vault, gap_limit).await
-        }
+        let keys = Keys::open(instance, profile).await?;
+        let vault = crate::spend::open_vault(instance, profile, &keys, endpoint).await?;
+        let prompt = match keys {
+            Keys::Phrase(_) => "",
+            Keys::Device(_) => "; confirm each note signature on the Ledger",
+        };
+        eprintln!("Recovering Tornado notes{prompt}...");
+        recover_chain(&vault, gap_limit).await
     }
     .await;
     match recovered {

@@ -1,7 +1,8 @@
+use std::sync::Arc;
+
 use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_provider::{DynProvider, Provider};
 use alloy_signer::Signer;
-use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::{SolCall, sol};
 use alloy_transport::TransportError;
 use kohaku_tornadocash::{Asset, Withdrawal, merkle_tree::MerkleProof};
@@ -9,9 +10,7 @@ use kohaku_tornadocash_paymaster::TornadoPaymasterExt;
 use kohaku_userop_kit::{
     SignableUserOperation, UserOperationGasLimits,
     bundler::{Bundler, PendingUserOperation, PendingUserOperationError},
-    smart_account::{
-        Call as UserOpCall, SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08, Simple7702Account, SmartAccount,
-    },
+    smart_account::{Call as UserOpCall, Simple7702Account, SmartAccount},
 };
 
 use super::{
@@ -35,7 +34,7 @@ sol! {
 pub struct PaymasterWithdrawalRequest<'a, S: Signer + Send + Sync> {
     pub vault: &'a TornadoVault<S>,
     pub provider: DynProvider,
-    pub owner: PrivateKeySigner,
+    pub owner: Arc<dyn crate::signer::Signer>,
     pub asset: &'a Asset,
     pub notes: &'a [TornadoNote],
     pub forward_to: Option<Address>,
@@ -55,7 +54,7 @@ pub struct QuotedWithdrawal<'a, S: Signer + Send + Sync> {
     pub forwarded: Option<U256>,
     pub sum: U256,
     vault: &'a TornadoVault<S>,
-    owner: PrivateKeySigner,
+    owner: Arc<dyn crate::signer::Signer>,
     notes: &'a [TornadoNote],
     after_withdrawals: Vec<UserOpCall>,
     paid_out: Option<U256>,
@@ -268,8 +267,7 @@ impl<S: Signer + Send + Sync> QuotedWithdrawal<'_, S> {
         if !fits(&mut signable, &proven, fee) {
             return Err(UserOpError::GasRose);
         }
-        let signed = signable
-            .sign(&owner)
+        let signed = crate::user_operation::sign(&signable, owner.as_ref())
             .await
             .map_err(|error| UserOpError::Sign(error.to_string()))?;
         let hash = bundlers.send_user_operation(&signed).await?.hash();
@@ -362,7 +360,7 @@ where
     let account = Simple7702Account::new(
         provider.clone(),
         fresh,
-        SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08,
+        crate::user_operation::delegate_for(owner.as_ref()),
         chain_id,
     );
     let funding = seed_overrides(&provider, &sponsor.pool, fresh).await?;

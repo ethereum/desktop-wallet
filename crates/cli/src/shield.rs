@@ -1,7 +1,6 @@
 use std::fmt;
 
 use alloy_primitives::{Address, U256};
-use alloy_signer_local::PrivateKeySigner;
 use clap::Args;
 use edw_core::{
     broadcast::submit_user_operation,
@@ -9,6 +8,7 @@ use edw_core::{
     call::Call,
     instance::Instance,
     network::NetworkEndpoint,
+    signer::note::NoteSigner,
     vault::tornadocash::{
         Asset, Pool, TornadoVault, format_amount, format_eth, parse_amount, token_address,
         token_balance,
@@ -23,8 +23,7 @@ use crate::{
     profile::ProfileArg,
     report::Report,
     spend::{
-        Account, AmountArgs, Consent, NO_EXTERNAL_TORNADO, account_at, confirm, declined,
-        ensure_phrase, mnemonic, open_vault, send_one, tornado_asset,
+        Account, AmountArgs, Consent, Keys, confirm, declined, open_vault, send_one, tornado_asset,
     },
 };
 
@@ -141,13 +140,12 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
     }
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, input).await?;
-    ensure_phrase(&instance, &profile, NO_EXTERNAL_TORNADO).await?;
     let endpoint = instance.rpc().await?;
     let chain_id = endpoint.network_id().await?;
     let asset = tornado_asset(args.asset.as_deref(), chain_id, input)?;
     let symbol = asset.symbol().to_uppercase();
-    let phrase = mnemonic(&instance, &profile).await?;
-    let vault = open_vault(&instance, &profile, &phrase, endpoint.clone()).await?;
+    let keys = Keys::open(&instance, &profile).await?;
+    let vault = open_vault(&instance, &profile, &keys, endpoint.clone()).await?;
     let (pools, amount) =
         plan_pools(args, input, &asset, chain_id, &instance, &profile, &vault).await?;
     if args.prepare {
@@ -177,7 +175,7 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
             .transpose()?
             .unwrap_or(0),
     };
-    let payer = account_at(&phrase, profile.profile_index, from)?;
+    let payer = keys.account(profile.profile_index, from).await?;
     let notes: Vec<String> = pools
         .iter()
         .map(|pool| {
@@ -227,7 +225,7 @@ async fn plan_pools(
     chain_id: u64,
     instance: &Instance,
     profile: &edw_core::profile::ProfileRecord,
-    vault: &TornadoVault<PrivateKeySigner>,
+    vault: &TornadoVault<NoteSigner>,
 ) -> Result<(Vec<Pool>, U256), anyhow::Error> {
     let denominations = args
         .denominations
@@ -458,7 +456,9 @@ async fn broadcast(
         anyhow::bail!("shield produced no calls");
     }
     if calls.len() > 1 {
-        return match submit_user_operation(endpoint, &payer.key, calls, bundler_urls).await {
+        return match submit_user_operation(endpoint, payer.signer.as_ref(), calls, bundler_urls)
+            .await
+        {
             Ok(submitted) => {
                 eprintln!(
                     "Submitted {} as one user operation {}",
