@@ -5,12 +5,13 @@ use alloy_network::{
 };
 use alloy_primitives::{Address, TxHash, U256};
 use alloy_rpc_types_eth::{TransactionReceipt, TransactionRequest};
-use alloy_signer::Signer as AlloySigner;
-use alloy_signer_local::PrivateKeySigner;
 use kohaku_userop_kit::{
     builder::UserOperationBuilder,
     bundler::Bundler,
-    smart_account::simple_7702_smart_account::{Call as UserOpCall, Simple7702SmartAccount},
+    smart_account::{
+        SmartAccount,
+        simple_7702_smart_account::{Call as UserOpCall, Simple7702SmartAccount},
+    },
     user_operation::{
         Authorization as UserOpAuthorization, UserOperation, UserOperationGasEstimate,
     },
@@ -23,6 +24,7 @@ use crate::{
     network::endpoint::NetworkEndpointError,
     prelude::*,
     signer::{Signer, SignerError},
+    user_operation,
 };
 
 /// How long to wait for a submitted transaction to be mined.
@@ -302,7 +304,7 @@ async fn wait_mined(
 /// configured, the bundler rejects the operation, or the included operation reverts.
 pub async fn submit_user_operation(
     endpoint: &dyn NetworkEndpoint,
-    signer: &PrivateKeySigner,
+    signer: &dyn Signer,
     calls: &[Call],
     bundler_urls: &[Url],
 ) -> Result<SubmittedUserOperation, BroadcastError> {
@@ -313,8 +315,16 @@ pub async fn submit_user_operation(
         return Err(BroadcastError::NoProvider);
     };
     let chain_id = endpoint.network_id().await?;
-    let owner = AlloySigner::address(signer);
+    let owner = signer.address();
     let account = Simple7702SmartAccount::new(provider, owner, chain_id);
+    let mut authorization = account
+        .authorization()
+        .await
+        .map_err(|error| BroadcastError::Account(error.to_string()))?;
+    let default_delegate = authorization.address;
+    if let Some(delegate) = user_operation::delegate_for(signer) {
+        authorization.address = delegate;
+    }
     let user_calls = calls
         .iter()
         .map(|call| UserOpCall {
@@ -326,18 +336,16 @@ pub async fn submit_user_operation(
     let mut operation = UserOperationBuilder::new_with_smart_account(&account)
         .await
         .map_err(|error| BroadcastError::Account(error.to_string()))?
+        .with_authorization(authorization)
         .with_call(&user_calls)
         .build();
-    if already_delegated(endpoint, owner, &operation.user_op).await? {
+    if already_delegated(endpoint, owner, default_delegate).await? {
         operation.user_op.authorization = UserOpAuthorization::None;
     }
     let bundlers = BundlerList::from_urls(chain_id, bundler_urls)?;
     let gas = bundlers.estimate_gas(&operation, None).await?;
     apply_gas(&mut operation.user_op, gas);
-    let signed_operation = operation
-        .sign(signer)
-        .await
-        .map_err(|error| BroadcastError::Signature(error.to_string()))?;
+    let signed_operation = user_operation::sign(&operation, account.domain(), signer).await?;
     let hash = bundlers.send_user_operation(&signed_operation).await?;
     let bundler = bundlers.accepted_url();
     let receipt = bundlers.wait_for_receipt(hash).await.map_err(|error| {
@@ -363,14 +371,12 @@ pub async fn submit_user_operation(
 async fn already_delegated(
     endpoint: &dyn NetworkEndpoint,
     owner: Address,
-    operation: &UserOperation,
+    default_delegate: Address,
 ) -> Result<bool, BroadcastError> {
-    let UserOpAuthorization::Eip7702(authorization) = &operation.authorization else {
-        return Err(BroadcastError::Account(
-            "missing 7702 authorization".to_string(),
-        ));
-    };
-    Ok(endpoint.delegation_of(owner).await? == Some(authorization.address))
+    Ok(endpoint
+        .delegation_of(owner)
+        .await?
+        .is_some_and(|delegate| user_operation::is_simple_7702(delegate, default_delegate)))
 }
 
 fn apply_gas(operation: &mut UserOperation, gas: UserOperationGasEstimate) {

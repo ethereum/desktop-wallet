@@ -1,17 +1,21 @@
+use std::sync::Arc;
+
 use alloy_consensus::SignableTransaction;
 use alloy_dyn_abi::TypedData;
 use alloy_eips::eip7702::Authorization;
 use alloy_network::TxSigner;
-use alloy_primitives::{Address, B256, ChainId, Signature};
+use alloy_primitives::{Address, B256, ChainId, Signature, address};
 use alloy_signer::Signer as AlloySigner;
 use alloy_signer_ledger::{
     HDPath, LedgerError, LedgerSigner,
     coins_ledger::{
-        common::APDUResponseCodes, errors::LedgerError as TransportError,
-        transports::native::NativeTransportError,
+        common::APDUResponseCodes,
+        errors::LedgerError as TransportError,
+        transports::{Ledger, LedgerAsync, native::NativeTransportError},
     },
 };
 use alloy_sol_types::{Eip712Domain, SolStruct};
+use futures::lock::Mutex;
 
 use crate::{
     mnemonic::{
@@ -24,7 +28,19 @@ use crate::{
 
 pub const LEDGER_SIGNER_TAG: &str = "ledger-signer";
 
+/// The only EIP-7702 delegate the Ledger Ethereum app signs for, a `Simple7702Account`.
+pub const LEDGER_7702_DELEGATE: Address = address!("0x4Cd241E8d1510e30b2076397afc7508Ae59C66c9");
+
 const HARDENED: u32 = 1 << 31;
+
+/// One connection to a Ledger running the Ethereum app, which every signer on it shares.
+///
+/// Opening the device a second time while a connection is open locks it, so one command makes
+/// all of its signers from one connection.
+#[derive(Clone)]
+pub struct LedgerDevice {
+    transport: Arc<Mutex<Ledger>>,
+}
 
 /// A [`Signer`] for one standard address on a connected Ledger running the Ethereum app.
 ///
@@ -58,39 +74,70 @@ pub enum LedgerAccountError {
     WrongDevice,
     #[error("derivation index {0} is too large; it must be below 2^31")]
     Index(u32),
-    #[error("this Ledger signer cannot sign EIP-7702 authorizations")]
-    AuthorizationUnsupported,
     #[error(transparent)]
     Scan(#[from] MnemonicError),
 }
 
-impl LedgerAccount {
-    /// Connects to the first Ledger found, at address `address_index` of `profile_index`.
-    ///
-    /// The device must be unlocked with the Ethereum app open.
+impl LedgerDevice {
+    /// Connects to the first Ledger found.
     ///
     /// # Errors
-    /// Returns [`LedgerAccountError::NotReady`] if no unlocked Ledger with the Ethereum app open
-    /// is found, [`LedgerAccountError::Index`] if an index is 2^31 or more, and
+    /// Returns [`LedgerAccountError::NotReady`] if no Ledger is found, and
     /// [`LedgerAccountError::Device`] for any other device failure.
-    pub async fn connect(
+    pub async fn connect() -> Result<Self, LedgerAccountError> {
+        let transport = Ledger::init()
+            .await
+            .map_err(|error| device_error(LedgerError::LedgerError(error)))?;
+        Ok(Self {
+            transport: Arc::new(Mutex::new(transport)),
+        })
+    }
+
+    /// The signer for address `address_index` of `profile_index`.
+    ///
+    /// # Errors
+    /// As [`LedgerAccount::standard_address`].
+    pub async fn account(
+        &self,
         address_index: u32,
         profile_index: u32,
-    ) -> Result<Self, LedgerAccountError> {
-        let signer = LedgerSigner::new(standard_path(address_index, profile_index)?, None)
-            .await
-            .map_err(device_error)?;
-        Ok(Self { signer })
+    ) -> Result<LedgerAccount, LedgerAccountError> {
+        let signer = self
+            .signer(standard_path(address_index, profile_index)?)
+            .await?;
+        Ok(LedgerAccount { signer })
+    }
+
+    /// The signer for the Tornado note key of `profile_index`.
+    ///
+    /// # Errors
+    /// As [`Self::account`].
+    pub async fn note_signer(
+        &self,
+        profile_index: u32,
+    ) -> Result<LedgerNoteSigner, LedgerAccountError> {
+        let signer = self.signer(note_path(profile_index)?).await?;
+        Ok(LedgerNoteSigner { signer })
     }
 
     /// The device's address at `m/44'/60'/0'/0/0`, which tells one seed from another.
     ///
     /// # Errors
-    /// As [`Self::standard_address`].
+    /// As [`Self::account`].
     pub async fn identity(&self) -> Result<Address, LedgerAccountError> {
-        identity(&self.signer).await
+        Ok(AlloySigner::address(
+            &self.signer(standard_path(0, 0)?).await?,
+        ))
     }
 
+    async fn signer(&self, path: HDPath) -> Result<LedgerSigner, LedgerAccountError> {
+        LedgerSigner::new_with_transport(path, None, self.transport.clone())
+            .await
+            .map_err(device_error)
+    }
+}
+
+impl LedgerAccount {
     /// Reads a standard address from the device, without a prompt on it.
     ///
     /// # Errors
@@ -128,27 +175,6 @@ impl LedgerAccount {
             },
         )
         .await
-    }
-}
-
-impl LedgerNoteSigner {
-    /// Connects to the first Ledger found, at the note key of `profile_index`.
-    ///
-    /// # Errors
-    /// As [`LedgerAccount::connect`].
-    pub async fn connect(profile_index: u32) -> Result<Self, LedgerAccountError> {
-        let signer = LedgerSigner::new(note_path(profile_index)?, None)
-            .await
-            .map_err(device_error)?;
-        Ok(Self { signer })
-    }
-
-    /// As [`LedgerAccount::identity`].
-    ///
-    /// # Errors
-    /// As [`LedgerAccount::standard_address`].
-    pub async fn identity(&self) -> Result<Address, LedgerAccountError> {
-        identity(&self.signer).await
     }
 }
 
@@ -226,9 +252,14 @@ impl Signer for LedgerAccount {
 
     async fn sign_authorization(
         &self,
-        _authorization: &Authorization,
+        authorization: &Authorization,
     ) -> Result<Signature, SignerError> {
-        Err(LedgerAccountError::AuthorizationUnsupported.into())
+        let signature = self
+            .signer
+            .sign_auth(authorization)
+            .await
+            .map_err(authorization_error)?;
+        Ok(signature)
     }
 }
 
@@ -239,13 +270,6 @@ impl From<LedgerAccountError> for SignerError {
             err => SignerError::Other(Box::new(err)),
         }
     }
-}
-
-async fn identity(signer: &LedgerSigner) -> Result<Address, LedgerAccountError> {
-    signer
-        .get_address_with_path(&standard_path(0, 0)?)
-        .await
-        .map_err(device_error)
 }
 
 fn device_failure(error: &alloy_signer::Error) -> Option<&LedgerError> {
@@ -273,6 +297,15 @@ fn typed_data_error(error: alloy_signer::Error) -> LedgerAccountError {
             APDUResponseCodes::InvalidData,
         ))) => LedgerAccountError::BlindSigningOff,
         _ => signing_error(error),
+    }
+}
+
+fn authorization_error(error: LedgerError) -> LedgerAccountError {
+    match error {
+        LedgerError::LedgerError(TransportError::BadRetcode(
+            APDUResponseCodes::ConditionsNotSatisfied,
+        )) => LedgerAccountError::Rejected,
+        error => device_error(error),
     }
 }
 
@@ -332,6 +365,15 @@ mod tests {
 
     fn device_status(code: APDUResponseCodes) -> alloy_signer::Error {
         alloy_signer::Error::other(LedgerError::LedgerError(TransportError::BadRetcode(code)))
+    }
+
+    #[test]
+    fn an_authorization_denied_on_the_device_is_a_rejection() {
+        let error = authorization_error(LedgerError::LedgerError(TransportError::BadRetcode(
+            APDUResponseCodes::ConditionsNotSatisfied,
+        )));
+
+        assert!(matches!(error, LedgerAccountError::Rejected));
     }
 
     #[test]

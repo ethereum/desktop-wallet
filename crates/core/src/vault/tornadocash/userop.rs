@@ -1,8 +1,9 @@
+use std::sync::Arc;
+
 use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_provider::{DynProvider, Provider};
 use alloy_signer::Signer;
-use alloy_signer_local::PrivateKeySigner;
-use alloy_sol_types::{SolCall, SolValue, sol};
+use alloy_sol_types::{Eip712Domain, SolCall, SolValue, sol};
 use kohaku_tornadocash::{Asset, Withdrawal, merkle_tree::MerkleProof};
 use kohaku_tornadocash_paymaster::UserOperationPaymasterExt;
 use kohaku_userop_kit::{
@@ -46,7 +47,7 @@ sol! {
 pub struct PaymasterWithdrawalRequest<'a, S: Signer + Send + Sync> {
     pub vault: &'a TornadoVault<S>,
     pub provider: DynProvider,
-    pub owner: PrivateKeySigner,
+    pub owner: Arc<dyn crate::signer::Signer>,
     pub asset: &'a Asset,
     pub notes: &'a [TornadoNote],
     pub forward_to: Option<Address>,
@@ -66,7 +67,8 @@ pub struct QuotedWithdrawal<'a, S: Signer + Send + Sync> {
     pub forwarded: Option<U256>,
     pub sum: U256,
     vault: &'a TornadoVault<S>,
-    owner: PrivateKeySigner,
+    owner: Arc<dyn crate::signer::Signer>,
+    domain: Eip712Domain,
     notes: &'a [TornadoNote],
     after_withdrawals: Vec<UserOpCall>,
     paid_out: Option<U256>,
@@ -118,6 +120,7 @@ struct QuoteInput<'a> {
     sum: U256,
     asset: &'a Asset,
     funding: &'a alloy_rpc_types_eth::state::StateOverride,
+    delegate: Option<Address>,
     forward_to: Option<Address>,
     required: Option<U256>,
     sponsor: &'a TornadoNote,
@@ -267,6 +270,7 @@ impl<S: Signer + Send + Sync> QuotedWithdrawal<'_, S> {
             sum,
             vault,
             owner,
+            domain,
             notes,
             after_withdrawals,
             paid_out,
@@ -281,8 +285,7 @@ impl<S: Signer + Send + Sync> QuotedWithdrawal<'_, S> {
         if !fits(&mut signable, &proven, fee) {
             return Err(UserOpError::GasRose);
         }
-        let signed = signable
-            .sign(&owner)
+        let signed = crate::user_operation::sign(&signable, domain, owner.as_ref())
             .await
             .map_err(|error| UserOpError::Sign(error.to_string()))?;
         let hash = bundlers.send_user_operation(&signed).await?;
@@ -376,6 +379,7 @@ where
         .map(|note| U256::from(note.pool.amount_wei))
         .sum::<U256>();
     let account = Simple7702SmartAccount::new(provider.clone(), fresh, chain_id);
+    let delegate = crate::user_operation::delegate_for(owner.as_ref());
     let funding = seed_overrides(&provider, &sponsor.pool, fresh).await?;
     let mut rng = rand::rng();
     let quoted = quote_until_settled(
@@ -387,6 +391,7 @@ where
             sum,
             asset,
             funding: &funding,
+            delegate,
             forward_to,
             required: minimum_forward
                 .max((asset == &Asset::ETH && !spend.is_zero()).then_some(spend)),
@@ -402,6 +407,7 @@ where
         forwarded: quoted.forwarded,
         sum: eth_sum,
         vault,
+        domain: account.domain(),
         owner,
         notes,
         after_withdrawals: quoted.calls[withdrawals..].to_vec(),
@@ -572,8 +578,15 @@ async fn quote(
     rng: &mut impl rand::CryptoRng,
 ) -> Result<SignableUserOperation, UserOpError> {
     let calls = calls.to_vec();
-    let builder = UserOperationBuilder::new_with_smart_account(input.account)
-        .await?
+    let mut builder = UserOperationBuilder::new_with_smart_account(input.account).await?;
+    if let Some(delegate) = input.delegate {
+        let authorization = input.account.authorization().await?;
+        builder = builder.with_authorization(alloy_eips::eip7702::Authorization {
+            address: delegate,
+            ..authorization
+        });
+    }
+    let builder = builder
         .with_call(&calls)
         .with_tornado_paymaster(
             withdrawal,

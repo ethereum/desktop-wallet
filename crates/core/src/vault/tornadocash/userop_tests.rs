@@ -20,6 +20,7 @@ use crate::{
     call::Call,
     database::memory::MemoryDatabase,
     network::{NetworkEndpoint, SimpleNetworkEndpoint},
+    signer::simple::SimpleSigner,
 };
 
 async fn sponsored_pool(
@@ -99,7 +100,7 @@ async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_executio
     let rejected = quote_paymaster_withdrawal(PaymasterWithdrawalRequest {
         vault: &vault,
         provider: provider.clone(),
-        owner: owner.clone(),
+        owner: Arc::new(SimpleSigner::from_key(owner.credential().clone())),
         asset: &Asset::ETH,
         tail_calls: &trapped,
         notes: &notes,
@@ -125,7 +126,7 @@ async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_executio
     let submitted = quote_paymaster_withdrawal(PaymasterWithdrawalRequest {
         vault: &vault,
         provider: provider.clone(),
-        owner: owner.clone(),
+        owner: Arc::new(SimpleSigner::from_key(owner.credential().clone())),
         asset: &Asset::ETH,
         tail_calls: &calls,
         notes: &notes,
@@ -178,7 +179,7 @@ async fn check_forward(
     let submitted = quote_paymaster_withdrawal(PaymasterWithdrawalRequest {
         vault,
         provider: provider.clone(),
-        owner: owner.clone(),
+        owner: Arc::new(SimpleSigner::from_key(owner.credential().clone())),
         asset: &Asset::ETH,
         tail_calls: &[],
         notes: &notes,
@@ -236,7 +237,7 @@ async fn check_prepared_reshield(
     let submitted = quote_paymaster_withdrawal(PaymasterWithdrawalRequest {
         vault,
         provider: provider.clone(),
-        owner: owner.clone(),
+        owner: Arc::new(SimpleSigner::from_key(owner.credential().clone())),
         asset: &Asset::ETH,
         tail_calls: &calls,
         notes: &notes,
