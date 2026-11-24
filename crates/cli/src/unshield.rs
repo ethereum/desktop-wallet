@@ -182,6 +182,7 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
         bundler_urls: &bundler_urls,
     };
     if args.dry_run {
+        keys.confirm_on_device();
         return emit_quote(
             global,
             withdrawal,
@@ -201,6 +202,7 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
         declined();
         return Ok(());
     }
+    keys.confirm_on_device();
     let submitted = submit_shielded(withdrawal).await?;
     keep_fresh(&instance, &profile, &fresh).await;
     let transaction = submitted.wait().await?.transaction;

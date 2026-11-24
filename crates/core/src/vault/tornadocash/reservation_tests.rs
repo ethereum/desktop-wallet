@@ -33,6 +33,11 @@ struct BlockingSigner {
     started: Arc<tokio::sync::Notify>,
 }
 
+struct SecondSignatureFails {
+    inner: PrivateKeySigner,
+    signed: AtomicBool,
+}
+
 #[async_trait::async_trait]
 impl Syncer for PausedSyncer {
     async fn sync_range(&self, pool: &Pool, from: u64, to: u64) -> Result<Snapshot, SyncerError> {
@@ -53,6 +58,26 @@ impl alloy_signer::Signer for BlockingSigner {
     }
     fn address(&self) -> alloy_primitives::Address {
         alloy_primitives::Address::repeat_byte(0x42)
+    }
+    fn chain_id(&self) -> Option<u64> {
+        None
+    }
+    fn set_chain_id(&mut self, _chain: Option<u64>) {}
+}
+
+#[async_trait::async_trait]
+impl alloy_signer::Signer for SecondSignatureFails {
+    async fn sign_hash(
+        &self,
+        hash: &alloy_primitives::B256,
+    ) -> alloy_signer::Result<alloy_primitives::Signature> {
+        if self.signed.swap(true, Ordering::SeqCst) {
+            return Err(alloy_signer::Error::other("declined"));
+        }
+        self.inner.sign_hash(hash).await
+    }
+    fn address(&self) -> alloy_primitives::Address {
+        self.inner.address()
     }
     fn chain_id(&self) -> Option<u64> {
         None
@@ -128,6 +153,36 @@ async fn failed_note_persistence_burns_nonce_without_exposing_calls() {
         .unwrap();
     assert_eq!(next[0].nonce, 1);
     assert_eq!(db.next_nonce().await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_note_signature_gives_back_the_whole_preparation() {
+    let db = Arc::new(MemoryDatabase::default());
+    let declining = TornadoVault::new(
+        SecondSignatureFails {
+            inner: PrivateKeySigner::from_slice(&[1; 32]).unwrap(),
+            signed: AtomicBool::new(false),
+        },
+        db.clone(),
+        mocked_provider(&Asserter::new()),
+    );
+    let pool = Pool::ETHEREUM_ETHER_01;
+    assert!(
+        declining
+            .prepare_deposits(&[pool.clone(), pool.clone()])
+            .await
+            .is_err()
+    );
+    assert_eq!(db.next_nonce().await.unwrap(), 0);
+    assert!(
+        declining
+            .store()
+            .pool_db(&pool)
+            .notes()
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

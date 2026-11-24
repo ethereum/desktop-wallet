@@ -70,6 +70,10 @@ pub enum LedgerAccountError {
     Rejected,
     #[error("the Ledger refused to sign; turn on Blind signing in its Ethereum app settings")]
     BlindSigningOff,
+    #[error(
+        "the Ledger did not sign the EIP-7702 delegation; turn on Smart accounts in its Ethereum app settings, which versions from 1.24.0 no longer have"
+    )]
+    DelegationOff,
     #[error("the connected Ledger is not the one this profile was created from")]
     WrongDevice,
     #[error("derivation index {0} is too large; it must be below 2^31")]
@@ -300,11 +304,17 @@ fn typed_data_error(error: alloy_signer::Error) -> LedgerAccountError {
     }
 }
 
+/// The Ethereum app answers `0x6980` with Smart accounts off, which the signer reports as an empty
+/// response, and its builds from 1.24.0 answer `0x6D00`.
 fn authorization_error(error: LedgerError) -> LedgerAccountError {
     match error {
         LedgerError::LedgerError(TransportError::BadRetcode(
             APDUResponseCodes::ConditionsNotSatisfied,
         )) => LedgerAccountError::Rejected,
+        LedgerError::UnexpectedNullResponse
+        | LedgerError::LedgerError(TransportError::BadRetcode(
+            APDUResponseCodes::InsNotSupported,
+        )) => LedgerAccountError::DelegationOff,
         error => device_error(error),
     }
 }
@@ -374,6 +384,20 @@ mod tests {
         )));
 
         assert!(matches!(error, LedgerAccountError::Rejected));
+    }
+
+    #[test]
+    fn an_authorization_the_app_cannot_sign_is_delegation_off() {
+        let smart_accounts_off = authorization_error(LedgerError::UnexpectedNullResponse);
+        let unsupported = authorization_error(LedgerError::LedgerError(
+            TransportError::BadRetcode(APDUResponseCodes::InsNotSupported),
+        ));
+
+        assert!(matches!(
+            smart_accounts_off,
+            LedgerAccountError::DelegationOff
+        ));
+        assert!(matches!(unsupported, LedgerAccountError::DelegationOff));
     }
 
     #[test]

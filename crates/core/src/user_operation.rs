@@ -38,7 +38,7 @@ pub fn is_simple_7702(delegate: Address, default: Address) -> bool {
     delegate == default || delegate == LEDGER_7702_DELEGATE
 }
 
-/// Signs `operation` as EIP-712 typed data under `domain`, and its unsigned 7702 authorization.
+/// Signs `operation`'s unsigned 7702 authorization, then the operation as typed data under `domain`.
 ///
 /// # Errors
 /// Returns the signer's error, [`SignerError::Rejected`] when it is declined on the signer.
@@ -48,12 +48,12 @@ pub async fn sign(
     signer: &dyn Signer,
 ) -> Result<SignedUserOperation, SignerError> {
     let mut user_op = operation.user_op.clone();
-    let typed = TypedData::from_struct(&packed(&user_op), Some(domain));
-    user_op.signature = signer.sign_typed_data(&typed).await?.as_bytes().into();
     if let Authorization::Eip7702(authorization) = user_op.authorization {
         let signature = signer.sign_authorization(&authorization).await?;
         user_op.authorization = Authorization::SignedEip7702(authorization.into_signed(signature));
     }
+    let typed = TypedData::from_struct(&packed(&user_op), Some(domain));
+    user_op.signature = signer.sign_typed_data(&typed).await?.as_bytes().into();
     Ok(SignedUserOperation {
         user_op,
         entry_point: operation.entry_point,

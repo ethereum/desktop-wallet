@@ -544,6 +544,7 @@ async fn from_tornado(plan: &Plan<'_>) -> Result<(), anyhow::Error> {
     let send = [Call::new(plan.to.address, Bytes::new(), plan.amount)];
     let mut notes = cover_notes(plan.amount, &held)?;
     let mut attempts = 0;
+    keys.confirm_on_device();
     let quoted = loop {
         ensure_paymaster(&notes)?;
         let quoted = quote_shielded(ShieldedWithdrawal {
@@ -601,6 +602,7 @@ async fn from_tornado(plan: &Plan<'_>) -> Result<(), anyhow::Error> {
         return Ok(());
     }
     keep_fresh(plan.instance, plan.profile, &fresh).await;
+    keys.confirm_on_device();
     let submitted = quoted.submit().await?;
     let included = submitted.wait().await?;
     if let Some(cost) = measured(&included).await {
