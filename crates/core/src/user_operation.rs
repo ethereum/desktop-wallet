@@ -34,7 +34,7 @@ fn is_simple_7702(delegate: Address) -> bool {
     delegate == SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08 || delegate == LEDGER_7702_DELEGATE
 }
 
-/// Signs `operation` as EIP-712 typed data, and its unsigned 7702 authorization.
+/// Signs `operation`'s unsigned 7702 authorization, then the operation as EIP-712 typed data.
 ///
 /// # Errors
 /// Returns the signer's error, [`SignerError::Rejected`] when it is declined on the signer.
@@ -43,14 +43,13 @@ pub async fn sign(
     signer: &dyn Signer,
 ) -> Result<SignedUserOperation, SignerError> {
     let mut operation = operation.clone();
-    let signature = signer.sign_typed_data(&operation.typed_data()).await?;
-    if let Eip7702Auth::Unsigned(authorization) =
-        std::mem::take(&mut operation.user_op.authorization)
-    {
+    if let Eip7702Auth::Unsigned(authorization) = &operation.user_op.authorization {
+        let authorization = authorization.clone();
         let authorization_signature = signer.sign_authorization(&authorization).await?;
         operation.user_op.authorization =
             Eip7702Auth::Signed(authorization.into_signed(authorization_signature));
     }
+    let signature = signer.sign_typed_data(&operation.typed_data()).await?;
     operation
         .into_signed(signer.address(), signature)
         .map_err(|error| SignerError::Other(Box::new(error)))

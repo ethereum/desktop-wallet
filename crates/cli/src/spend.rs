@@ -174,6 +174,13 @@ impl Keys {
         }
     }
 
+    /// Tells the user to confirm the coming requests on the device, for a hardware wallet.
+    pub fn confirm_on_device(&self) {
+        if let Self::Device(_) = self {
+            eprintln!("Confirm each request on the hardware wallet.");
+        }
+    }
+
     async fn note_signer(&self, profile_index: u32) -> Result<NoteSigner, anyhow::Error> {
         Ok(match self {
             Self::Phrase(phrase) => NoteSigner::Phrase(PrivateKeySigner::from_signing_key(

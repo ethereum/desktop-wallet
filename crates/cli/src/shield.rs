@@ -197,10 +197,13 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
         return Ok(());
     }
     check_balances(endpoint.as_ref(), &payer, &asset, amount).await?;
-    let mut calls = Vec::new();
-    for pool in &pools {
-        calls.extend(vault.deposit(pool).await?);
-    }
+    keys.confirm_on_device();
+    let calls: Vec<Call> = vault
+        .prepare_deposits(&pools)
+        .await?
+        .into_iter()
+        .flat_map(|deposit| deposit.calls)
+        .collect();
     let bundler_urls = if calls.len() > 1 {
         instance.bundler_urls().await?
     } else {

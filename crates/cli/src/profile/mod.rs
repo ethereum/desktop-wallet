@@ -28,7 +28,7 @@ use crate::{
     report::Report,
     secret_file,
     session::SessionFile,
-    spend::{Keys, connect_signer, ensure_phrase},
+    spend::{Keys, ensure_phrase},
     unlock,
 };
 
@@ -38,6 +38,7 @@ const PHRASE_MAX_BYTES: u64 = 4096;
 
 struct Imported {
     profile: ProfileRecord,
+    keys: Keys,
     next_unused: Option<u32>,
     added: Vec<(u32, Address)>,
 }
@@ -427,7 +428,8 @@ impl NewArgs {
             .await?;
         // A brand-new phrase has no deposits to find. A stored phrase might.
         let tornado_notes = if shared.is_some() {
-            recover_tornado(&instance, &profile, None).await
+            let keys = Keys::open(&instance, &profile).await?;
+            recover_tornado(&instance, &profile, &keys, None).await
         } else {
             None
         };
@@ -446,6 +448,7 @@ impl ImportArgs {
         let input = global.input();
         let Imported {
             profile,
+            keys,
             next_unused,
             added,
         } = if self.ledger {
@@ -460,7 +463,8 @@ impl ImportArgs {
                 address: address.to_string(),
             })
             .collect();
-        let tornado_notes = recover_tornado(&instance, &profile, self.tornado_gap_limit).await;
+        let tornado_notes =
+            recover_tornado(&instance, &profile, &keys, self.tornado_gap_limit).await;
         ImportReport {
             profile: ProfileSummary::load(&instance, &profile).await?,
             addresses,
@@ -485,8 +489,10 @@ impl ImportArgs {
         let added = instance
             .add_scanned_address_vaults(&profile, scan.as_ref(), first)
             .await?;
+        let keys = Keys::open(instance, &profile).await?;
         Ok(Imported {
             profile,
+            keys,
             next_unused: scan.map(|scan| scan.next_unused),
             added,
         })
@@ -512,6 +518,7 @@ impl ImportArgs {
             .await?;
         Ok(Imported {
             profile,
+            keys: Keys::Device(device),
             next_unused: scan.map(|scan| scan.next_unused),
             added,
         })
@@ -560,8 +567,9 @@ impl RescanArgs {
         let instance = global.open().await?;
         let profile = self.profile.resolve(&instance, global.input()).await?;
         let endpoint = instance.rpc().await?;
-        let added = if let Some(external) = instance.external_signer(&profile).await? {
-            let ledger = connect_signer(&external, 0, profile.profile_index).await?;
+        let keys = Keys::open(&instance, &profile).await?;
+        let added = if let Keys::Device(device) = &keys {
+            let ledger = device.account(0, profile.profile_index).await?;
             let scan = scan_on(&instance, &profile, Some(&ledger), endpoint.as_ref()).await?;
             instance
                 .add_scanned_address_vaults(&profile, Some(&scan), ledger.address())
@@ -573,7 +581,8 @@ impl RescanArgs {
                 .add_scanned_address_vaults(&profile, Some(&scan), first)
                 .await?
         };
-        let tornado_notes = recover_tornado(&instance, &profile, self.tornado_gap_limit).await;
+        let tornado_notes =
+            recover_tornado(&instance, &profile, &keys, self.tornado_gap_limit).await;
         RescanReport {
             profile: ProfileSummary::load(&instance, &profile).await?,
             added: added
@@ -777,12 +786,12 @@ impl ProfileArg {
 async fn recover_tornado(
     instance: &Instance,
     profile: &ProfileRecord,
+    keys: &Keys,
     gap_limit: Option<u64>,
 ) -> Option<u32> {
     let recovered: Result<u32, anyhow::Error> = async {
         let endpoint = instance.rpc().await?;
-        let keys = Keys::open(instance, profile).await?;
-        let vault = crate::spend::open_vault(instance, profile, &keys, endpoint).await?;
+        let vault = crate::spend::open_vault(instance, profile, keys, endpoint).await?;
         let prompt = match keys {
             Keys::Phrase(_) => "",
             Keys::Device(_) => "; confirm each note signature on the Ledger",
