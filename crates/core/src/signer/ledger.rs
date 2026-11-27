@@ -28,12 +28,12 @@ use crate::{
 
 pub const LEDGER_SIGNER_TAG: &str = "ledger-signer";
 
-/// The only EIP-7702 delegate the Ledger Ethereum app signs for, a `Simple7702Account`.
+/// The only EIP-7702 delegate EDW Signer signs for, a `Simple7702Account`.
 pub const LEDGER_7702_DELEGATE: Address = address!("0x4Cd241E8d1510e30b2076397afc7508Ae59C66c9");
 
 const HARDENED: u32 = 1 << 31;
 
-/// One connection to a Ledger running the Ethereum app, which every signer on it shares.
+/// One connection to a Ledger running EDW Signer, which every signer on it shares.
 ///
 /// Opening the device a second time while a connection is open locks it, so one command makes
 /// all of its signers from one connection.
@@ -42,7 +42,7 @@ pub struct LedgerDevice {
     transport: Arc<Mutex<Ledger>>,
 }
 
-/// A [`Signer`] for one standard address on a connected Ledger running the Ethereum app.
+/// A [`Signer`] for one standard address on a connected Ledger running EDW Signer.
 ///
 /// Each signature waits for confirmation on the device. Not registered with the signer
 /// factory, so an executor or vault cannot be persisted over it.
@@ -50,10 +50,10 @@ pub struct LedgerAccount {
     signer: LedgerSigner,
 }
 
-/// The Tornado note key of one profile on a connected Ledger running the Ethereum app.
+/// The Tornado note key of one profile on a connected Ledger running EDW Signer.
 ///
-/// Every note signature waits for confirmation on the device, and the Ethereum app signs one
-/// only with Blind signing turned on in its settings.
+/// Every note signature waits for confirmation on the device. Only EDW Signer derives the note
+/// key, and it signs only with Blind signing on.
 pub struct LedgerNoteSigner {
     signer: LedgerSigner,
 }
@@ -62,16 +62,16 @@ pub struct LedgerNoteSigner {
 pub enum LedgerAccountError {
     #[error(transparent)]
     Device(LedgerError),
-    #[error("the Ledger is not ready; connect it, unlock it, and open its Ethereum app")]
+    #[error("the Ledger is not ready; connect it, unlock it, and open EDW Signer")]
     NotReady,
     #[error("the Ledger did not sign")]
     Signing(#[source] alloy_signer::Error),
     #[error("rejected on the Ledger")]
     Rejected,
-    #[error("the Ledger refused to sign; turn on Blind signing in its Ethereum app settings")]
+    #[error("the Ledger refused to sign; turn on Blind signing in EDW Signer's settings")]
     BlindSigningOff,
     #[error(
-        "the Ledger did not sign the EIP-7702 delegation; turn on Smart accounts in its Ethereum app settings, which versions from 1.24.0 no longer have"
+        "the Ledger did not sign the EIP-7702 delegation; turn on Smart accounts in EDW Signer's settings"
     )]
     DelegationOff,
     #[error("the connected Ledger is not the one this profile was created from")]
@@ -145,8 +145,8 @@ impl LedgerAccount {
     /// Reads a standard address from the device, without a prompt on it.
     ///
     /// # Errors
-    /// Returns [`LedgerAccountError::NotReady`] if the device is locked or its Ethereum app is
-    /// closed, [`LedgerAccountError::Index`] if an index is 2^31 or more, and
+    /// Returns [`LedgerAccountError::NotReady`] if the device is locked or EDW Signer is closed,
+    /// [`LedgerAccountError::Index`] if an index is 2^31 or more, and
     /// [`LedgerAccountError::Device`] for any other device failure.
     pub async fn standard_address(
         &self,
@@ -283,7 +283,7 @@ fn device_failure(error: &alloy_signer::Error) -> Option<&LedgerError> {
     }
 }
 
-/// The Ethereum app answers a denial on the device with status `0x6985`.
+/// EDW Signer answers a denial on the device with status `0x6985`.
 fn signing_error(error: alloy_signer::Error) -> LedgerAccountError {
     match device_failure(&error) {
         Some(LedgerError::LedgerError(TransportError::BadRetcode(
@@ -294,7 +294,7 @@ fn signing_error(error: alloy_signer::Error) -> LedgerAccountError {
     }
 }
 
-/// The Ethereum app answers typed data with status `0x6A80` while Blind signing is off.
+/// EDW Signer answers typed data with status `0x6A80` while Blind signing is off.
 fn typed_data_error(error: alloy_signer::Error) -> LedgerAccountError {
     match device_failure(&error) {
         Some(LedgerError::LedgerError(TransportError::BadRetcode(
@@ -304,8 +304,8 @@ fn typed_data_error(error: alloy_signer::Error) -> LedgerAccountError {
     }
 }
 
-/// The Ethereum app answers `0x6980` with Smart accounts off, which the signer reports as an empty
-/// response, and its builds from 1.24.0 answer `0x6D00`.
+/// EDW Signer answers `0x6980` with Smart accounts off, which the signer reports as an empty
+/// response, and the store Ethereum app from 1.24.0 answers `0x6D00`.
 fn authorization_error(error: LedgerError) -> LedgerAccountError {
     match error {
         LedgerError::LedgerError(TransportError::BadRetcode(
@@ -353,13 +353,10 @@ fn standard_path(address_index: u32, profile_index: u32) -> Result<HDPath, Ledge
     )))
 }
 
-/// The phrase profile's note path `m/29795'/1'`, moved under the profile's account because the
-/// Ethereum app only derives keys below `44'/60'`.
+/// The phrase profile's note path, so a device and its recovery phrase find the same notes.
 fn note_path(profile_index: u32) -> Result<HDPath, LedgerAccountError> {
     check_unhardened(profile_index)?;
-    Ok(HDPath::Other(format!(
-        "m/44'/60'/{profile_index}'/29795'/1'"
-    )))
+    Ok(HDPath::Other(format!("m/29795'/1'/{profile_index}'")))
 }
 
 fn check_unhardened(index: u32) -> Result<(), LedgerAccountError> {
@@ -454,8 +451,8 @@ mod tests {
     }
 
     #[test]
-    fn the_note_path_branches_off_the_profile_account() {
-        assert_eq!(note_path(3).unwrap().to_string(), "m/44'/60'/3'/29795'/1'");
+    fn the_note_path_is_the_phrase_profiles() {
+        assert_eq!(note_path(3).unwrap().to_string(), "m/29795'/1'/3'");
     }
 
     #[test]

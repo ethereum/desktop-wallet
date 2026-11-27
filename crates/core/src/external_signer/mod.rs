@@ -14,7 +14,7 @@ pub struct ExternalSignerRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExternalSigner {
-    /// A Ledger running the Ethereum app, identified by its address at `m/44'/60'/0'/0/0`.
+    /// A Ledger running EDW Signer, identified by its address at `m/44'/60'/0'/0/0`.
     Ledger { identity: Address },
 }
 

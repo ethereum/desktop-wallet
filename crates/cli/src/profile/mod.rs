@@ -110,7 +110,7 @@ pub struct ImportArgs {
     #[arg(long, value_name = "PATH")]
     phrase_file: Option<PathBuf>,
     /// Create the profile on a connected Ledger instead of a recovery phrase. Unlock it and
-    /// open its Ethereum app first.
+    /// open EDW Signer first.
     #[arg(long, conflicts_with = "phrase_file")]
     ledger: bool,
     /// Profile index to create. Defaults to 0.
