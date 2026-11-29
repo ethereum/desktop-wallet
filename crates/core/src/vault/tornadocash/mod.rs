@@ -345,7 +345,10 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
     /// Reserves nonces, records pending notes, and returns calls without checking balances or
     /// broadcasting. Nonces are persisted before derivation. A failed note signature gives back
     /// every nonce and pending note of the call; any other partial failure consumes reservations
-    /// but exposes no calldata, and gaps are safe.
+    /// but exposes no calldata.
+    ///
+    /// A nonce whose note the synced pool events already hold is recorded as a found note and
+    /// skipped, at the cost of one more signature. Deposits newer than the last sync are not seen.
     pub async fn prepare_deposits(
         &self,
         pools: &[Pool],
@@ -355,13 +358,12 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
         }
         let _guard = self.store.operation_lock().await?;
         self.store.track(pools).await?;
-        let first = self.store.db.next_nonce().await?;
         let mut deposits = Vec::with_capacity(pools.len());
         for pool in pools {
             match self.deposit_note(pool).await {
                 Ok(deposit) => deposits.push(deposit),
                 Err(DepositError::Unsigned(error)) => {
-                    self.release(first, &deposits).await?;
+                    self.release(&deposits).await?;
                     return Err(error);
                 }
                 Err(DepositError::Other(error)) => return Err(error),
@@ -411,33 +413,57 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
         Ok((Withdrawal::new(&note.pool, derived, recipient), proof))
     }
 
-    /// Reserves the next nonce for a new note in `pool` and returns the call that deposits it.
+    /// Reserves the next nonce whose note `pool` does not already hold and returns the call that
+    /// deposits it. On a failed signature the counter is left at the nonce that failed.
     async fn deposit_note(&self, pool: &Pool) -> Result<PreparedDeposit, DepositError> {
-        //? Reserve the nonce before deriving the note to avoid re-using a nonce.
-        let nonce = self.store.db.next_nonce().await?;
-        self.store
-            .db
-            .put_next_nonce(
-                nonce
-                    .checked_add(1)
-                    .ok_or(TornadoVaultError::NonceExhausted)?,
-            )
-            .await?;
-        let note = self
-            .derive_note(nonce, pool)
-            .await
-            .map_err(DepositError::Unsigned)?;
-
         let pool_db = self.store.pool_db(pool);
-        let mut notes = pool_db.notes().await?;
-        notes.push(NoteRecord {
-            nonce,
-            commitment: note.commitment(),
-            nullifier_hash: note.nullifier_hash(),
-            leaf_index: None,
-            spent: false,
-        });
-        pool_db.put_notes(&notes).await?;
+        let events: Vec<SyncEvent> = pool_db
+            .snapshots()
+            .await?
+            .into_iter()
+            .flat_map(|snapshot| snapshot.events().to_vec())
+            .collect();
+        let (nonce, note) = loop {
+            //? Reserve the nonce before deriving the note to avoid re-using a nonce.
+            let nonce = self.store.db.next_nonce().await?;
+            self.store
+                .db
+                .put_next_nonce(
+                    nonce
+                        .checked_add(1)
+                        .ok_or(TornadoVaultError::NonceExhausted)?,
+                )
+                .await?;
+            let note = match self.derive_note(nonce, pool).await {
+                Ok(note) => note,
+                Err(error) => {
+                    self.store.db.put_next_nonce(nonce).await?;
+                    return Err(DepositError::Unsigned(error));
+                }
+            };
+
+            let mut record = NoteRecord {
+                nonce,
+                commitment: note.commitment(),
+                nullifier_hash: note.nullifier_hash(),
+                leaf_index: None,
+                spent: false,
+            };
+            apply_events(std::slice::from_mut(&mut record), &events);
+            let found = record.leaf_index.is_some();
+            let mut notes = pool_db.notes().await?;
+            match notes
+                .iter_mut()
+                .find(|existing| existing.commitment == record.commitment)
+            {
+                Some(existing) => *existing = record,
+                None => notes.push(record),
+            }
+            pool_db.put_notes(&notes).await?;
+            if !found {
+                break (nonce, note);
+            }
+        };
 
         let commitment = note.commitment().into();
         let deposit = Deposit::new(pool, note);
@@ -452,19 +478,17 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
         })
     }
 
-    /// Forgets the pending `deposits` and rewinds the nonce counter to `first`.
-    async fn release(
-        &self,
-        first: u64,
-        deposits: &[PreparedDeposit],
-    ) -> Result<(), TornadoVaultError> {
+    /// Forgets the pending `deposits` and rewinds the nonce counter to the first of them.
+    async fn release(&self, deposits: &[PreparedDeposit]) -> Result<(), TornadoVaultError> {
         for deposit in deposits {
             let pool_db = self.store.pool_db(&deposit.pool);
             let mut notes = pool_db.notes().await?;
             notes.retain(|note| note.nonce != deposit.nonce);
             pool_db.put_notes(&notes).await?;
         }
-        self.store.db.put_next_nonce(first).await?;
+        if let Some(first) = deposits.first() {
+            self.store.db.put_next_nonce(first.nonce).await?;
+        }
         Ok(())
     }
 
