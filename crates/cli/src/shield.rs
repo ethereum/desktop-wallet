@@ -149,6 +149,7 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
     let (pools, amount) =
         plan_pools(args, input, &asset, chain_id, &instance, &profile, &vault).await?;
     if args.prepare {
+        keys.confirm_on_device();
         let deposits = vault.prepare_deposits(&pools).await?;
         return prepared_report(deposits)?.emit(global.mode());
     }
