@@ -156,7 +156,8 @@ fn vault(db: Arc<dyn Database>) -> TornadoVault<PrivateKeySigner> {
     )
 }
 
-/// A vault over `signer` whose pool has synced a deposit of the signer's nonce 0 note.
+/// A vault over `signer` whose pool has synced a deposit of the nonce 0 note of key `[1; 32]`.
+/// `signer` must sign with that key.
 async fn vault_with_nonce_zero_deposited<S: alloy_signer::Signer + Send + Sync>(
     signer: S,
     db: Arc<dyn Database>,
