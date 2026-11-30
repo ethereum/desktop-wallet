@@ -403,12 +403,7 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
     /// deposits it. On a failed signature the counter is left at the nonce that failed.
     async fn deposit_note(&self, pool: &Pool) -> Result<PreparedDeposit, DepositError> {
         let pool_db = self.store.pool_db(pool);
-        let events: Vec<SyncEvent> = pool_db
-            .snapshots()
-            .await?
-            .into_iter()
-            .flat_map(|snapshot| snapshot.events().to_vec())
-            .collect();
+        let snapshots = pool_db.snapshots().await?;
         let (nonce, note) = loop {
             //? Reserve the nonce before deriving the note to avoid re-using a nonce.
             let nonce = self.store.db.next_nonce().await?;
@@ -435,7 +430,9 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
                 leaf_index: None,
                 spent: false,
             };
-            apply_events(std::slice::from_mut(&mut record), &events);
+            for snapshot in &snapshots {
+                apply_events(std::slice::from_mut(&mut record), snapshot.events());
+            }
             let found = record.leaf_index.is_some();
             let mut notes = pool_db.notes().await?;
             match notes
