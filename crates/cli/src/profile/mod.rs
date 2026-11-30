@@ -792,11 +792,8 @@ async fn recover_tornado(
     let recovered: Result<u32, anyhow::Error> = async {
         let endpoint = instance.rpc().await?;
         let vault = crate::spend::open_vault(instance, profile, keys, endpoint).await?;
-        let prompt = match keys {
-            Keys::Phrase(_) => "",
-            Keys::Device(_) => "; confirm each note signature on the Ledger",
-        };
-        eprintln!("Recovering Tornado notes{prompt}...");
+        eprintln!("Recovering Tornado notes...");
+        keys.confirm_on_device();
         recover_chain(&vault, gap_limit).await
     }
     .await;

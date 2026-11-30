@@ -19,7 +19,7 @@ use futures::lock::Mutex;
 
 use crate::{
     mnemonic::{
-        MnemonicError,
+        self, MnemonicError,
         scan::{EoaScan, scan_with},
     },
     network::NetworkEndpoint,
@@ -71,7 +71,7 @@ pub enum LedgerAccountError {
     #[error("the Ledger refused to sign; turn on Blind signing in EDW Signer's settings")]
     BlindSigningOff,
     #[error(
-        "the Ledger did not sign the EIP-7702 delegation; turn on Smart accounts in EDW Signer's settings"
+        "the Ledger did not sign the EIP-7702 delegation; open EDW Signer and turn on Smart accounts in its settings"
     )]
     DelegationOff,
     #[error("the connected Ledger is not the one this profile was created from")]
@@ -240,7 +240,7 @@ impl Signer for LedgerAccount {
             .signer
             .sign_dynamic_typed_data(data)
             .await
-            .map_err(signing_error)?;
+            .map_err(typed_data_error)?;
         Ok(signature)
     }
 
@@ -305,7 +305,7 @@ fn typed_data_error(error: alloy_signer::Error) -> LedgerAccountError {
 }
 
 /// EDW Signer answers `0x6980` with Smart accounts off, which the signer reports as an empty
-/// response, and the store Ethereum app from 1.24.0 answers `0x6D00`.
+/// response, as it does with no app open, and the store Ethereum app from 1.24.0 answers `0x6D00`.
 fn authorization_error(error: LedgerError) -> LedgerAccountError {
     match error {
         LedgerError::LedgerError(TransportError::BadRetcode(
@@ -353,10 +353,9 @@ fn standard_path(address_index: u32, profile_index: u32) -> Result<HDPath, Ledge
     )))
 }
 
-/// The phrase profile's note path, so a device and its recovery phrase find the same notes.
 fn note_path(profile_index: u32) -> Result<HDPath, LedgerAccountError> {
     check_unhardened(profile_index)?;
-    Ok(HDPath::Other(format!("m/29795'/1'/{profile_index}'")))
+    Ok(HDPath::Other(mnemonic::note_path(profile_index)))
 }
 
 fn check_unhardened(index: u32) -> Result<(), LedgerAccountError> {
@@ -448,11 +447,6 @@ mod tests {
     #[test]
     fn the_standard_path_puts_the_profile_before_the_address() {
         assert_eq!(standard_path(2, 1).unwrap().to_string(), "m/44'/60'/1'/0/2");
-    }
-
-    #[test]
-    fn the_note_path_is_the_phrase_profiles() {
-        assert_eq!(note_path(3).unwrap().to_string(), "m/29795'/1'/3'");
     }
 
     #[test]
