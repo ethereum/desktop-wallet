@@ -57,7 +57,8 @@ pub struct TransferArgs {
     asset: Option<String>,
     #[command(flatten)]
     profile: ProfileArg,
-    /// Print the transaction and its fee estimate, then stop without signing.
+    /// Print the transaction and its fee estimate, then stop without sending. From Tornado, a
+    /// hardware wallet still signs each note the quote spends.
     #[arg(long)]
     dry_run: bool,
     #[command(flatten)]
@@ -134,7 +135,7 @@ impl Report for TransferReport {
 impl fmt::Display for TransferReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.dry_run {
-            writeln!(f, "dry run: nothing was signed or sent")?;
+            writeln!(f, "dry run: nothing was sent")?;
         }
         match self.from_index {
             Some(index) => writeln!(f, "from {index} {}", self.from)?,

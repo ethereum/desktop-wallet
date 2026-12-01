@@ -31,7 +31,8 @@ pub struct UnshieldArgs {
     /// the fresh address.
     #[arg(long)]
     to: Option<String>,
-    /// Quote the sponsor fee, then stop without signing, sending, or storing the fresh address.
+    /// Quote the sponsor fee, then stop without sending or storing the fresh address. A hardware
+    /// wallet still signs each note the quote spends.
     #[arg(long)]
     dry_run: bool,
     /// Calls after withdrawal, from the fresh account: TARGET:CALLDATA[:WEI],...

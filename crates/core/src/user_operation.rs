@@ -102,8 +102,9 @@ mod tests {
         }
     }
 
+    /// Every packed field distinct and nonzero, so a field mapped to the wrong slot changes the hash.
     fn operation(sender: Address) -> SignableUserOperation {
-        UserOperationBuilder::<
+        let mut operation = UserOperationBuilder::<
             kohaku_userop_kit::smart_account::simple_7702_smart_account::Simple7702SmartAccount<
                 alloy_provider::DynProvider,
             >,
@@ -115,7 +116,17 @@ mod tests {
             address: LEDGER_7702_DELEGATE,
             nonce: 0,
         })
-        .build()
+        .with_paymaster_and_data(Address::repeat_byte(0x99), Bytes::from_static(&[4, 5]))
+        .build();
+        let user_op = &mut operation.user_op;
+        user_op.call_gas_limit = 11;
+        user_op.verification_gas_limit = 12;
+        user_op.pre_verification_gas = 13;
+        user_op.max_fee_per_gas = 14;
+        user_op.max_priority_fee_per_gas = 15;
+        user_op.paymaster_verification_gas_limit = Some(16);
+        user_op.paymaster_post_op_gas_limit = Some(17);
+        operation
     }
 
     fn recovered(user_op: &UserOperation) -> Address {
