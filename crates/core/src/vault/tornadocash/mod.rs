@@ -464,8 +464,6 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
     }
 
     /// Forgets the pending `deposits` and rewinds the nonce counter to the first of them.
-    ///
-    /// A note found on chain below the rewound counter is skipped again by the next preparation.
     async fn release(&self, deposits: &[PreparedDeposit]) -> Result<(), TornadoVaultError> {
         for deposit in deposits {
             let pool_db = self.store.pool_db(&deposit.pool);
