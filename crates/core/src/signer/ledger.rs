@@ -308,7 +308,7 @@ fn typed_data_error(error: alloy_signer::Error) -> LedgerAccountError {
 }
 
 /// EDW Signer answers `0x6980` with Smart accounts off, which the signer reports as an empty
-/// response, as it does for a locked device or no app open, and the store Ethereum app from 1.24.0
+/// response, as it does for a locked device or no app open. The store Ethereum app from 1.24.0
 /// answers `0x6D00`.
 fn authorization_error(error: LedgerError) -> LedgerAccountError {
     match error {
