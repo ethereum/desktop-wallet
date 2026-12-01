@@ -282,7 +282,7 @@ async fn a_failed_signature_after_a_skip_keeps_the_counter_past_the_found_note()
 }
 
 #[tokio::test]
-async fn a_failed_signature_never_rewinds_below_a_note_found_in_another_pool() {
+async fn a_failed_signature_gives_back_the_nonces_before_a_found_note() {
     let db: Arc<dyn Database> = Arc::new(MemoryDatabase::default());
     let found_in = Pool::ETHEREUM_ETHER_01;
     let vault = vault_with_deposited_note(declines_after(2), db.clone(), &found_in, 1).await;
@@ -292,7 +292,7 @@ async fn a_failed_signature_never_rewinds_below_a_note_found_in_another_pool() {
             .await
             .is_err()
     );
-    assert_eq!(db.next_nonce().await.unwrap(), 2);
+    assert_eq!(db.next_nonce().await.unwrap(), 0);
 }
 
 #[tokio::test]

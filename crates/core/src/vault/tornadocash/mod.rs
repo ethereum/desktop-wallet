@@ -334,7 +334,8 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
     /// but exposes no calldata.
     ///
     /// A nonce whose note the synced pool events already hold is recorded as a found note and
-    /// skipped, at the cost of one more signature. Deposits newer than the last sync are not seen.
+    /// skipped, at the cost of one more signature. Deposits newer than the last sync are not seen,
+    /// so callers sync `pools` first.
     pub async fn prepare_deposits(
         &self,
         pools: &[Pool],
@@ -349,7 +350,7 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
             match self.deposit_note(pool).await {
                 Ok(deposit) => deposits.push(deposit),
                 Err(DepositError::Unsigned(error)) => {
-                    self.release(pools, &deposits).await?;
+                    self.release(&deposits).await?;
                     return Err(error);
                 }
                 Err(DepositError::Other(error)) => return Err(error),
@@ -446,6 +447,7 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
             if !found {
                 break (nonce, note);
             }
+            eprintln!("Note {nonce} is already on chain; using the next nonce.");
         };
 
         let commitment = note.commitment().into();
@@ -461,31 +463,19 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
         })
     }
 
-    /// Forgets the pending `deposits` and rewinds the nonce counter to the first of them, but not
-    /// to or below a note found on chain in `pools`.
-    async fn release(
-        &self,
-        pools: &[Pool],
-        deposits: &[PreparedDeposit],
-    ) -> Result<(), TornadoVaultError> {
+    /// Forgets the pending `deposits` and rewinds the nonce counter to the first of them.
+    ///
+    /// A note found on chain below the rewound counter is skipped again by the next preparation.
+    async fn release(&self, deposits: &[PreparedDeposit]) -> Result<(), TornadoVaultError> {
         for deposit in deposits {
             let pool_db = self.store.pool_db(&deposit.pool);
             let mut notes = pool_db.notes().await?;
             notes.retain(|note| note.nonce != deposit.nonce);
             pool_db.put_notes(&notes).await?;
         }
-        let Some(first) = deposits.first() else {
-            return Ok(());
-        };
-        let mut next = first.nonce;
-        for pool in pools {
-            for note in self.store.pool_db(pool).notes().await? {
-                if note.leaf_index.is_some() {
-                    next = next.max(note.nonce.saturating_add(1));
-                }
-            }
+        if let Some(first) = deposits.first() {
+            self.store.db.put_next_nonce(first.nonce).await?;
         }
-        self.store.db.put_next_nonce(next).await?;
         Ok(())
     }
 
