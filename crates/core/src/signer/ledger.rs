@@ -71,7 +71,7 @@ pub enum LedgerAccountError {
     #[error("the Ledger refused to sign; turn on Blind signing in EDW Signer's settings")]
     BlindSigningOff,
     #[error(
-        "the Ledger did not sign the EIP-7702 delegation; open EDW Signer and turn on Smart accounts in its settings"
+        "the Ledger did not sign the EIP-7702 delegation; unlock it, open EDW Signer, and turn on Smart accounts in its settings"
     )]
     DelegationOff,
     #[error("the connected Ledger is not the one this profile was created from")]
@@ -120,7 +120,10 @@ impl LedgerDevice {
         &self,
         profile_index: u32,
     ) -> Result<LedgerNoteSigner, LedgerAccountError> {
-        let signer = self.signer(note_path(profile_index)?).await?;
+        let signer = self
+            .signer(note_path(profile_index)?)
+            .await
+            .map_err(note_key_error)?;
         Ok(LedgerNoteSigner { signer })
     }
 
@@ -305,7 +308,8 @@ fn typed_data_error(error: alloy_signer::Error) -> LedgerAccountError {
 }
 
 /// EDW Signer answers `0x6980` with Smart accounts off, which the signer reports as an empty
-/// response, as it does with no app open, and the store Ethereum app from 1.24.0 answers `0x6D00`.
+/// response, as it does for a locked device or no app open, and the store Ethereum app from 1.24.0
+/// answers `0x6D00`.
 fn authorization_error(error: LedgerError) -> LedgerAccountError {
     match error {
         LedgerError::LedgerError(TransportError::BadRetcode(
@@ -316,6 +320,16 @@ fn authorization_error(error: LedgerError) -> LedgerAccountError {
             APDUResponseCodes::InsNotSupported,
         )) => LedgerAccountError::DelegationOff,
         error => device_error(error),
+    }
+}
+
+/// The store Ethereum app refuses the note path with `0x6A80`.
+fn note_key_error(error: LedgerAccountError) -> LedgerAccountError {
+    match error {
+        LedgerAccountError::Device(LedgerError::LedgerError(TransportError::BadRetcode(
+            APDUResponseCodes::InvalidData,
+        ))) => LedgerAccountError::NotReady,
+        error => error,
     }
 }
 
@@ -410,6 +424,15 @@ mod tests {
         let error = typed_data_error(device_status(APDUResponseCodes::InvalidData));
 
         assert!(matches!(error, LedgerAccountError::BlindSigningOff));
+    }
+
+    #[test]
+    fn the_note_path_refused_by_another_app_is_not_ready() {
+        let error = note_key_error(device_error(LedgerError::LedgerError(
+            TransportError::BadRetcode(APDUResponseCodes::InvalidData),
+        )));
+
+        assert!(matches!(error, LedgerAccountError::NotReady));
     }
 
     #[test]

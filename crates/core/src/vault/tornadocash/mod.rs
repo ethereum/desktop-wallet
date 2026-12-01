@@ -363,7 +363,7 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
             match self.deposit_note(pool).await {
                 Ok(deposit) => deposits.push(deposit),
                 Err(DepositError::Unsigned(error)) => {
-                    self.release(&deposits).await?;
+                    self.release(pools, &deposits).await?;
                     return Err(error);
                 }
                 Err(DepositError::Other(error)) => return Err(error),
@@ -475,17 +475,31 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
         })
     }
 
-    /// Forgets the pending `deposits` and rewinds the nonce counter to the first of them.
-    async fn release(&self, deposits: &[PreparedDeposit]) -> Result<(), TornadoVaultError> {
+    /// Forgets the pending `deposits` and rewinds the nonce counter to the first of them, but not
+    /// to or below a note found on chain in `pools`.
+    async fn release(
+        &self,
+        pools: &[Pool],
+        deposits: &[PreparedDeposit],
+    ) -> Result<(), TornadoVaultError> {
         for deposit in deposits {
             let pool_db = self.store.pool_db(&deposit.pool);
             let mut notes = pool_db.notes().await?;
             notes.retain(|note| note.nonce != deposit.nonce);
             pool_db.put_notes(&notes).await?;
         }
-        if let Some(first) = deposits.first() {
-            self.store.db.put_next_nonce(first.nonce).await?;
+        let Some(first) = deposits.first() else {
+            return Ok(());
+        };
+        let mut next = first.nonce;
+        for pool in pools {
+            for note in self.store.pool_db(pool).notes().await? {
+                if note.leaf_index.is_some() {
+                    next = next.max(note.nonce.saturating_add(1));
+                }
+            }
         }
+        self.store.db.put_next_nonce(next).await?;
         Ok(())
     }
 
@@ -733,17 +747,15 @@ impl TornadoNoteStore {
     /// Adds `pools` to the tracked pools.
     async fn track(&self, pools: &[Pool]) -> Result<(), TornadoVaultError> {
         let mut tracked = self.db.tracked_pools().await?;
-        let untracked: Vec<Pool> = pools
-            .iter()
-            .filter(|pool| !tracked.contains(pool))
-            .cloned()
-            .collect();
-        if untracked.is_empty() {
-            return Ok(());
+        let known = tracked.len();
+        for pool in pools {
+            if !tracked.contains(pool) {
+                tracked.push(pool.clone());
+            }
         }
-
-        tracked.extend(untracked);
-        self.db.put_tracked_pools(&tracked).await?;
+        if tracked.len() > known {
+            self.db.put_tracked_pools(&tracked).await?;
+        }
         Ok(())
     }
 

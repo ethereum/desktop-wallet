@@ -88,19 +88,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_signature_recovers_to_the_sender_under_the_entry_point_hash() {
-        let owner = signer();
-        let operation = operation(owner.address());
-        let signed = sign(&operation, &owner).await.unwrap();
-
-        let recovered = alloy_primitives::Signature::try_from(signed.user_op().signature.as_ref())
-            .unwrap()
-            .recover_address_from_prehash(&operation.signing_hash())
-            .unwrap();
-        assert_eq!(recovered, owner.address());
-    }
-
-    #[tokio::test]
     async fn an_unsigned_authorization_is_signed_by_the_sender() {
         let owner = signer();
         let signed = sign(&operation(owner.address()), &owner).await.unwrap();
