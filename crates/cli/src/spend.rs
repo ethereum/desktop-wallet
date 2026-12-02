@@ -174,10 +174,10 @@ impl Keys {
         }
     }
 
-    /// Tells the user to confirm the coming requests on the device, for a hardware wallet.
-    pub fn confirm_on_device(&self) {
+    /// Tells the user which `requests` the device is about to get, for a hardware wallet.
+    pub fn confirm_on_device(&self, requests: &str) {
         if let Self::Device(_) = self {
-            eprintln!("Confirm each numbered request below on the hardware wallet.");
+            eprintln!("Approve on the hardware wallet: {requests}. Each is numbered below.");
         }
     }
 
@@ -453,6 +453,14 @@ pub fn parse_tail_calls(raw: &str) -> Result<Vec<Call>, String> {
         };
         Ok(Call::new(target, data, value))
     }).collect()
+}
+
+/// `count` note requests, as the device prompts for them.
+pub fn note_requests(count: usize) -> String {
+    match count {
+        1 => "1 note request".to_string(),
+        count => format!("{count} note requests"),
+    }
 }
 
 #[cfg(test)]

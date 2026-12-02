@@ -23,7 +23,8 @@ use crate::{
     profile::ProfileArg,
     report::Report,
     spend::{
-        Account, AmountArgs, Consent, Keys, confirm, declined, open_vault, send_one, tornado_asset,
+        Account, AmountArgs, Consent, Keys, confirm, declined, note_requests, open_vault, send_one,
+        tornado_asset,
     },
 };
 
@@ -150,7 +151,7 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
         plan_pools(args, input, &asset, chain_id, &instance, &profile, &vault).await?;
     if args.prepare {
         vault.store().sync(&pools).await?;
-        keys.confirm_on_device();
+        keys.confirm_on_device(&note_requests(pools.len()));
         let deposits = vault.prepare_deposits(&pools).await?;
         return prepared_report(deposits)?.emit(global.mode());
     }
@@ -187,12 +188,13 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
             )
         })
         .collect();
+    let batched = pools.len() > 1 || edw_core::vault::tornadocash::token_address(&asset).is_some();
     let summary = confirmation(
         &format!("{} {symbol}", format_amount(amount, asset.decimals())),
         &notes,
         from,
         payer.address,
-        pools.len() > 1 || edw_core::vault::tornadocash::token_address(&asset).is_some(),
+        batched,
     );
     if !confirm(input, &args.consent, &summary)? {
         declined();
@@ -200,7 +202,7 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
     }
     check_balances(endpoint.as_ref(), &payer, &asset, amount).await?;
     vault.store().sync(&pools).await?;
-    keys.confirm_on_device();
+    keys.confirm_on_device(&device_requests(pools.len(), batched, payer.address));
     let calls: Vec<Call> = vault
         .prepare_deposits(&pools)
         .await?
@@ -222,6 +224,19 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
         transactions,
     }
     .emit(global.mode())
+}
+
+/// The device requests a shield of `notes` makes, from `payer`.
+fn device_requests(notes: usize, batched: bool, payer: Address) -> String {
+    let send = if batched {
+        format!("the EIP-7702 delegation if {payer} has none, then the user operation")
+    } else {
+        "the deposit transaction".to_string()
+    };
+    format!(
+        "{}, plus 1 for each note already on chain, then {send}",
+        note_requests(notes)
+    )
 }
 
 async fn plan_pools(

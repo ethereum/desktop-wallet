@@ -1,6 +1,9 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use alloy_consensus::SignableTransaction;
@@ -19,6 +22,7 @@ use alloy_signer_ledger::{
 };
 use alloy_sol_types::{Eip712Domain, SolStruct};
 use futures::lock::Mutex;
+use zeroize::Zeroizing;
 
 use crate::{
     mnemonic::{
@@ -57,16 +61,22 @@ pub struct LedgerAccount {
 
 /// The Tornado note key of one profile on a connected Ledger running EDW Signer.
 ///
-/// Every note signature waits for confirmation on the device. Only EDW Signer derives the note
-/// key, and it signs only with Blind signing on.
+/// The first signature of each message waits for confirmation on the device; a repeat on the same
+/// signer comes from memory, which is wiped when the signer is dropped. Only EDW Signer derives
+/// the note key, and it signs only with Blind signing on.
 pub struct LedgerNoteSigner {
     signer: LedgerSigner,
     requests: Requests,
+    signatures: SignatureCache,
 }
 
 /// Numbers the requests made on one connection, so each can be matched to the device's screen.
 #[derive(Clone, Default)]
 struct Requests(Arc<AtomicUsize>);
+
+/// Note signatures by EIP-712 signing hash, so a command asks the device once per note.
+#[derive(Default)]
+struct SignatureCache(std::sync::Mutex<HashMap<B256, Zeroizing<[u8; 65]>>>);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerAccountError {
@@ -141,6 +151,7 @@ impl LedgerDevice {
         Ok(LedgerNoteSigner {
             signer,
             requests: self.requests.clone(),
+            signatures: SignatureCache::default(),
         })
     }
 
@@ -213,14 +224,21 @@ impl AlloySigner for LedgerNoteSigner {
         payload: &T,
         domain: &Eip712Domain,
     ) -> alloy_signer::Result<Signature> {
+        let hash = payload.eip712_signing_hash(domain);
+        if let Some(signature) = self.signatures.get(&hash) {
+            return Ok(signature);
+        }
         self.requests.announce(&typed_data_request(
             domain.separator(),
             payload.eip712_hash_struct(),
         ));
-        self.signer
+        let signature = self
+            .signer
             .sign_typed_data(payload, domain)
             .await
-            .map_err(|error| alloy_signer::Error::other(typed_data_error(error)))
+            .map_err(|error| alloy_signer::Error::other(typed_data_error(error)))?;
+        self.signatures.insert(hash, &signature);
+        Ok(signature)
     }
 
     fn address(&self) -> Address {
@@ -316,6 +334,21 @@ impl Requests {
 
     fn announce(&self, request: &str) {
         eprintln!("Ledger request {}: {request}", self.next());
+    }
+}
+
+impl SignatureCache {
+    fn get(&self, hash: &B256) -> Option<Signature> {
+        let signatures = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes = signatures.get(hash)?;
+        Signature::from_raw_array(bytes).ok()
+    }
+
+    fn insert(&self, hash: B256, signature: &Signature) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(hash, Zeroizing::new(signature.as_bytes()));
     }
 }
 
@@ -439,6 +472,24 @@ mod tests {
 
         assert_eq!(account.next(), 1);
         assert_eq!(note.next(), 2);
+    }
+
+    #[test]
+    fn a_cached_signature_recovers_the_same_signer() {
+        let key = alloy_signer_local::PrivateKeySigner::from_slice(&[1; 32]).unwrap();
+        let hash = B256::repeat_byte(7);
+        let cache = SignatureCache::default();
+        cache.insert(
+            hash,
+            &alloy_signer::SignerSync::sign_hash_sync(&key, &hash).unwrap(),
+        );
+
+        let cached = cache.get(&hash).unwrap();
+
+        assert_eq!(
+            cached.recover_address_from_prehash(&hash).unwrap(),
+            key.address()
+        );
     }
 
     #[test]
