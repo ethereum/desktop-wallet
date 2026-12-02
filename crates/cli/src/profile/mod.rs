@@ -36,6 +36,8 @@ use crate::{
 const ON_DEVICE: &str = "which keeps its recovery phrase on the device";
 
 const PHRASE_MAX_BYTES: u64 = 4096;
+/// kohaku-rs's recovery gap when none is given, which it does not export.
+const DEFAULT_TORNADO_GAP_LIMIT: u64 = 20;
 
 struct Imported {
     profile: ProfileRecord,
@@ -515,7 +517,7 @@ impl ImportArgs {
              note's signature can spend that note."
         );
         eprintln!(
-            "Confirm the same note signature twice on the Ledger, to check that its notes can be recovered."
+            "Checking that this Ledger can recover its Tornado notes: approve 2 requests on it."
         );
         check_deterministic(device.note_signer(self.index).await?).await?;
         let (_, profile) = instance
@@ -803,6 +805,13 @@ async fn recover_tornado(
         let endpoint = instance.rpc().await?;
         let vault = crate::spend::open_vault(instance, profile, keys, endpoint).await?;
         eprintln!("Recovering Tornado notes...");
+        if let Keys::Device(_) = keys {
+            eprintln!(
+                "The Ledger gets one request per note nonce until {} in a row are unused, plus \
+                 one per note found.",
+                gap_limit.unwrap_or(DEFAULT_TORNADO_GAP_LIMIT)
+            );
+        }
         keys.confirm_on_device();
         recover_chain(&vault, gap_limit).await
     }
