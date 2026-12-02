@@ -18,7 +18,7 @@ use edw_core::{
 use serde::Serialize;
 
 use crate::{
-    GlobalArgs,
+    GlobalArgs, failure,
     profile::{ProfileArg, ProfileSummary},
     report::Report,
 };
@@ -191,7 +191,10 @@ impl BalanceArgs {
         let (holdings, tornado_ok) = match tornado {
             Ok(holdings) => (holdings, true),
             Err(error) => {
-                eprintln!("Could not read Tornado notes: {error:#}");
+                eprintln!(
+                    "Could not read Tornado notes: {}",
+                    failure::describe(&error)
+                );
                 (Vec::new(), false)
             }
         };

@@ -810,7 +810,7 @@ async fn recover_tornado(
     match recovered {
         Ok(count) => Some(count),
         Err(error) => {
-            eprintln!("The Tornado scan failed: {error:#}");
+            eprintln!("The Tornado scan failed: {}", failure::describe(&error));
             None
         }
     }
@@ -863,7 +863,10 @@ async fn scan(
         Err(error) => Err(error),
     };
     scan.map_err(|error| {
-        eprintln!("The address scan failed, so only address 0 gets an address vault: {error:#}");
+        eprintln!(
+            "The address scan failed, so only address 0 gets an address vault: {}",
+            failure::describe(&error)
+        );
     })
     .ok()
 }

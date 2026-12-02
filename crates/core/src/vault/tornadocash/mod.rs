@@ -138,8 +138,9 @@ pub enum TornadoVaultError {
     Provider(#[from] crate::network::NetworkEndpointError),
     #[error("syncer error: {0}")]
     Syncer(#[from] kohaku_tornadocash_syncer::SyncerError),
-    #[error("keychain error: {0}")]
-    Keychain(#[from] KeychainError),
+    /// Shows only the signer's message, and has no source, since kohaku-rs's message repeats it.
+    #[error("{}", signer_message(.0))]
+    Keychain(KeychainError),
     #[error("withdrawal error: {0}")]
     Withdrawal(#[from] WithdrawalError),
     #[error("circuit artifacts error: {0}")]
@@ -158,6 +159,12 @@ pub enum TornadoVaultError {
     UnsupportedAsset(AssetId),
     #[error("unsupported vault id: {0:?}")]
     UnsupportedVaultId(VaultId),
+}
+
+impl From<KeychainError> for TornadoVaultError {
+    fn from(error: KeychainError) -> Self {
+        Self::Keychain(error)
+    }
 }
 
 impl<E: Into<TornadoVaultError>> From<E> for DepositError {
@@ -819,6 +826,13 @@ impl From<TornadoVaultError> for VaultError {
 }
 
 /// Marks notes deposited or spent by `events`.
+fn signer_message(error: &KeychainError) -> String {
+    match error {
+        KeychainError::Signer(error) => error.to_string(),
+        error => error.to_string(),
+    }
+}
+
 fn apply_events(notes: &mut [NoteRecord], events: &[SyncEvent]) {
     for event in events {
         match event {
@@ -946,6 +960,16 @@ mod tests {
             leaf_index,
             spent,
         }
+    }
+
+    #[test]
+    fn a_keychain_error_shows_only_the_signer_message() {
+        let error = TornadoVaultError::from(KeychainError::from(alloy_signer::Error::other(
+            "the device refused",
+        )));
+
+        assert_eq!(error.to_string(), "the device refused");
+        assert!(std::error::Error::source(&error).is_none());
     }
 
     #[test]

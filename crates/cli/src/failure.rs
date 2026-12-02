@@ -48,7 +48,7 @@ impl ErrorReport {
     pub fn new(error: &anyhow::Error) -> Self {
         Self {
             class: Class::of(error),
-            message: format!("{error:#}"),
+            message: describe(error),
         }
     }
 
@@ -96,6 +96,23 @@ fn classify(cause: &(dyn Error + 'static)) -> Option<Class> {
     .then_some(Class::Locked)
 }
 
+/// `error` and its causes joined by ": ", leaving out a cause whose text the message so far already
+/// ends with, as when a wrapper's message includes its source.
+pub fn describe(error: &anyhow::Error) -> String {
+    let mut message = String::new();
+    for cause in error.chain() {
+        let text = cause.to_string();
+        if message.ends_with(&text) {
+            continue;
+        }
+        if !message.is_empty() {
+            message.push_str(": ");
+        }
+        message.push_str(&text);
+    }
+    message
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -104,6 +121,28 @@ mod tests {
 
     use super::*;
     use crate::report::Mode;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("the device refused")]
+    struct Refused;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("signer error: {0}")]
+    struct Wrapper(#[from] Refused);
+
+    #[test]
+    fn a_wrapper_that_repeats_its_source_is_described_once() {
+        let error = anyhow::Error::from(Wrapper(Refused));
+
+        assert_eq!(describe(&error), "signer error: the device refused");
+    }
+
+    #[test]
+    fn context_without_its_source_keeps_both() {
+        let error = anyhow::Error::from(Refused).context("signing the note");
+
+        assert_eq!(describe(&error), "signing the note: the device refused");
+    }
 
     #[test]
     fn context_keeps_the_class_of_the_cause() {
