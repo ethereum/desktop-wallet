@@ -71,20 +71,21 @@ impl AlloySigner for NoteSigner {
     }
 }
 
-/// Fails unless `signer` derives the same note twice, which recovering its notes depends on.
+/// Fails unless `first` and `second`, two signers for one key, derive the same note.
 ///
-/// Asks `signer` for two note signatures. The derived note stays in memory.
+/// Asks each signer for one note signature. They must not share a signature cache, or the check
+/// compares a signature with itself. The derived note stays in memory.
 ///
 /// # Errors
 /// [`NoteCheckError::NotDeterministic`] if the two notes differ, and
 /// [`NoteCheckError::Keychain`] if a signature fails or is declined.
 pub async fn check_deterministic<S: AlloySigner + Send + Sync>(
-    signer: S,
+    first: S,
+    second: S,
 ) -> Result<(), NoteCheckError> {
-    let keychain = Keychain::new(signer);
-    let first = keychain.note(0, &CHECK_POOL).await?.note.commitment();
-    let second = keychain.note(0, &CHECK_POOL).await?.note.commitment();
-    if first != second {
+    let first = Keychain::new(first).note(0, &CHECK_POOL).await?;
+    let second = Keychain::new(second).note(0, &CHECK_POOL).await?;
+    if first.note.commitment() != second.note.commitment() {
         return Err(NoteCheckError::NotDeterministic);
     }
     Ok(())
@@ -92,56 +93,20 @@ pub async fn check_deterministic<S: AlloySigner + Send + Sync>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use super::*;
-
-    /// Signs with `first` once, then with `then`.
-    struct ChangesKey {
-        first: PrivateKeySigner,
-        then: PrivateKeySigner,
-        signed: AtomicBool,
-    }
-
-    #[async_trait::async_trait]
-    impl AlloySigner for ChangesKey {
-        async fn sign_hash(&self, hash: &B256) -> alloy_signer::Result<Signature> {
-            if self.signed.swap(true, Ordering::SeqCst) {
-                self.then.sign_hash(hash).await
-            } else {
-                self.first.sign_hash(hash).await
-            }
-        }
-
-        fn address(&self) -> Address {
-            self.first.address()
-        }
-
-        fn chain_id(&self) -> Option<ChainId> {
-            None
-        }
-
-        fn set_chain_id(&mut self, _chain_id: Option<ChainId>) {}
-    }
 
     fn key(byte: u8) -> PrivateKeySigner {
         PrivateKeySigner::from_slice(&[byte; 32]).unwrap()
     }
 
     #[tokio::test]
-    async fn a_deterministic_signer_passes() {
-        check_deterministic(key(1)).await.unwrap();
+    async fn two_signers_for_one_key_pass() {
+        check_deterministic(key(1), key(1)).await.unwrap();
     }
 
     #[tokio::test]
-    async fn a_signer_whose_second_note_differs_fails() {
-        let signer = ChangesKey {
-            first: key(1),
-            then: key(2),
-            signed: AtomicBool::new(false),
-        };
-
-        let error = check_deterministic(signer).await.unwrap_err();
+    async fn signers_whose_notes_differ_fail() {
+        let error = check_deterministic(key(1), key(2)).await.unwrap_err();
 
         assert!(matches!(error, NoteCheckError::NotDeterministic));
     }

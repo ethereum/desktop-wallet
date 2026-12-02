@@ -32,7 +32,7 @@ use crate::{
     spend::{
         Consent, Keys, ShieldedWithdrawal, account_at, account_by_address, confirm, connect_signer,
         declined, ensure_paymaster, first_bundler, keep_fresh, measured, mnemonic, note_eth,
-        open_vault, parse_address, quote_shielded,
+        note_requests, open_vault, parse_address, quote_shielded,
     },
     unshield::{NoteLine, note_lines},
 };
@@ -545,7 +545,10 @@ async fn from_tornado(plan: &Plan<'_>) -> Result<(), anyhow::Error> {
     let send = [Call::new(plan.to.address, Bytes::new(), plan.amount)];
     let mut notes = cover_notes(plan.amount, &held)?;
     let mut attempts = 0;
-    keys.confirm_on_device();
+    keys.confirm_on_device(&format!(
+        "{}, and 1 more for each note added if the fee leaves them short",
+        note_requests(notes.len())
+    ));
     let quoted = loop {
         ensure_paymaster(&notes)?;
         let quoted = quote_shielded(ShieldedWithdrawal {
@@ -603,7 +606,7 @@ async fn from_tornado(plan: &Plan<'_>) -> Result<(), anyhow::Error> {
         return Ok(());
     }
     keep_fresh(plan.instance, plan.profile, &fresh).await;
-    keys.confirm_on_device();
+    keys.confirm_on_device("the EIP-7702 delegation and the user operation");
     let submitted = quoted.submit().await?;
     let included = submitted.wait().await?;
     if let Some(cost) = measured(&included).await {

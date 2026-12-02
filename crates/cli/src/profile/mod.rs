@@ -519,7 +519,11 @@ impl ImportArgs {
         eprintln!(
             "Checking that this Ledger can recover its Tornado notes: approve 2 requests on it."
         );
-        check_deterministic(device.note_signer(self.index).await?).await?;
+        check_deterministic(
+            device.note_signer(self.index).await?,
+            device.note_signer(self.index).await?,
+        )
+        .await?;
         let (_, profile) = instance
             .import_external_profile(ExternalSigner::Ledger { identity }, self.index, name)
             .await?;
@@ -805,14 +809,10 @@ async fn recover_tornado(
         let endpoint = instance.rpc().await?;
         let vault = crate::spend::open_vault(instance, profile, keys, endpoint).await?;
         eprintln!("Recovering Tornado notes...");
-        if let Keys::Device(_) = keys {
-            eprintln!(
-                "The Ledger gets one request per note nonce until {} in a row are unused, plus \
-                 one per note found.",
-                gap_limit.unwrap_or(DEFAULT_TORNADO_GAP_LIMIT)
-            );
-        }
-        keys.confirm_on_device();
+        keys.confirm_on_device(&format!(
+            "1 note request per nonce, until {} nonces in a row are unused",
+            gap_limit.unwrap_or(DEFAULT_TORNADO_GAP_LIMIT)
+        ));
         recover_chain(&vault, gap_limit).await
     }
     .await;
