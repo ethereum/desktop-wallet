@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use alloy_consensus::SignableTransaction;
 use alloy_dyn_abi::TypedData;
@@ -40,6 +43,7 @@ const HARDENED: u32 = 1 << 31;
 #[derive(Clone)]
 pub struct LedgerDevice {
     transport: Arc<Mutex<Ledger>>,
+    requests: Requests,
 }
 
 /// A [`Signer`] for one standard address on a connected Ledger running EDW Signer.
@@ -48,6 +52,7 @@ pub struct LedgerDevice {
 /// factory, so an executor or vault cannot be persisted over it.
 pub struct LedgerAccount {
     signer: LedgerSigner,
+    requests: Requests,
 }
 
 /// The Tornado note key of one profile on a connected Ledger running EDW Signer.
@@ -56,7 +61,12 @@ pub struct LedgerAccount {
 /// key, and it signs only with Blind signing on.
 pub struct LedgerNoteSigner {
     signer: LedgerSigner,
+    requests: Requests,
 }
+
+/// Numbers the requests made on one connection, so each can be matched to the device's screen.
+#[derive(Clone, Default)]
+struct Requests(Arc<AtomicUsize>);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerAccountError {
@@ -94,6 +104,7 @@ impl LedgerDevice {
             .map_err(|error| device_error(LedgerError::LedgerError(error)))?;
         Ok(Self {
             transport: Arc::new(Mutex::new(transport)),
+            requests: Requests::default(),
         })
     }
 
@@ -109,7 +120,10 @@ impl LedgerDevice {
         let signer = self
             .signer(standard_path(address_index, profile_index)?)
             .await?;
-        Ok(LedgerAccount { signer })
+        Ok(LedgerAccount {
+            signer,
+            requests: self.requests.clone(),
+        })
     }
 
     /// The signer for the Tornado note key of `profile_index`.
@@ -124,7 +138,10 @@ impl LedgerDevice {
             .signer(note_path(profile_index)?)
             .await
             .map_err(note_key_error)?;
-        Ok(LedgerNoteSigner { signer })
+        Ok(LedgerNoteSigner {
+            signer,
+            requests: self.requests.clone(),
+        })
     }
 
     /// The device's address at `m/44'/60'/0'/0/0`, which tells one seed from another.
@@ -196,6 +213,10 @@ impl AlloySigner for LedgerNoteSigner {
         payload: &T,
         domain: &Eip712Domain,
     ) -> alloy_signer::Result<Signature> {
+        self.requests.announce(&typed_data_request(
+            domain.separator(),
+            payload.eip712_hash_struct(),
+        ));
         self.signer
             .sign_typed_data(payload, domain)
             .await
@@ -230,6 +251,7 @@ impl Signer for LedgerAccount {
     }
 
     async fn personal_sign(&self, message: &[u8]) -> Result<Signature, SignerError> {
+        self.requests.announce("message");
         let signature = self
             .signer
             .sign_message(message)
@@ -239,6 +261,11 @@ impl Signer for LedgerAccount {
     }
 
     async fn sign_typed_data(&self, data: &TypedData) -> Result<Signature, SignerError> {
+        let message = data
+            .hash_struct()
+            .map_err(|error| SignerError::Other(Box::new(error)))?;
+        self.requests
+            .announce(&typed_data_request(data.domain.separator(), message));
         let signature = self
             .signer
             .sign_dynamic_typed_data(data)
@@ -251,6 +278,7 @@ impl Signer for LedgerAccount {
         &self,
         tx: &mut dyn SignableTransaction<Signature>,
     ) -> Result<Signature, SignerError> {
+        self.requests.announce("transaction");
         let signature = TxSigner::sign_transaction(&self.signer, tx)
             .await
             .map_err(signing_error)?;
@@ -261,6 +289,8 @@ impl Signer for LedgerAccount {
         &self,
         authorization: &Authorization,
     ) -> Result<Signature, SignerError> {
+        self.requests
+            .announce(&format!("EIP-7702 delegation to {}", authorization.address));
         let signature = self
             .signer
             .sign_auth(authorization)
@@ -276,6 +306,16 @@ impl From<LedgerAccountError> for SignerError {
             LedgerAccountError::Rejected => SignerError::Rejected,
             err => SignerError::Other(Box::new(err)),
         }
+    }
+}
+
+impl Requests {
+    fn next(&self) -> usize {
+        self.0.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn announce(&self, request: &str) {
+        eprintln!("Ledger request {}: {request}", self.next());
     }
 }
 
@@ -359,6 +399,11 @@ fn is_not_ready(error: &LedgerError) -> bool {
     )
 }
 
+/// What EDW Signer shows for typed data with Blind signing on.
+fn typed_data_request(domain: B256, message: B256) -> String {
+    format!("Domain hash {domain}, Message hash {message}")
+}
+
 fn standard_path(address_index: u32, profile_index: u32) -> Result<HDPath, LedgerAccountError> {
     check_unhardened(address_index)?;
     check_unhardened(profile_index)?;
@@ -385,6 +430,15 @@ mod tests {
 
     fn device_status(code: APDUResponseCodes) -> alloy_signer::Error {
         alloy_signer::Error::other(LedgerError::LedgerError(TransportError::BadRetcode(code)))
+    }
+
+    #[test]
+    fn signers_on_one_connection_share_the_request_numbers() {
+        let account = Requests::default();
+        let note = account.clone();
+
+        assert_eq!(account.next(), 1);
+        assert_eq!(note.next(), 2);
     }
 
     #[test]
