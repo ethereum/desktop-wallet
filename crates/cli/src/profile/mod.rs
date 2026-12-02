@@ -17,7 +17,6 @@ use edw_core::{
     signer::{
         Signer,
         ledger::{LedgerAccount, LedgerDevice},
-        note::check_deterministic,
     },
 };
 use serde::Serialize;
@@ -516,14 +515,6 @@ impl ImportArgs {
              computer whenever the note is shielded, spent, or recovered. Anyone who obtains a \
              note's signature can spend that note."
         );
-        eprintln!(
-            "Checking that this Ledger can recover its Tornado notes: approve 2 requests on it."
-        );
-        check_deterministic(
-            device.note_signer(self.index).await?,
-            device.note_signer(self.index).await?,
-        )
-        .await?;
         let (_, profile) = instance
             .import_external_profile(ExternalSigner::Ledger { identity }, self.index, name)
             .await?;
