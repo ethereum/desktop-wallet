@@ -10,10 +10,10 @@ use anyhow::Context;
 use clap::{ArgGroup, Args, Subcommand};
 use edw_core::{
     external_signer::ExternalSigner,
-    instance::Instance,
+    instance::{Instance, InstanceError},
     mnemonic::scan::EoaScan,
     network::NetworkEndpoint,
-    profile::ProfileRecord,
+    profile::{ProfileError, ProfileRecord},
     signer::{
         Signer,
         ledger::{LedgerAccount, LedgerDevice},
@@ -454,10 +454,11 @@ impl ImportArgs {
             next_unused,
             added,
         } = if self.ledger {
-            self.import_ledger(&instance, input).await?
+            self.import_ledger(&instance, input).await
         } else {
-            self.import_phrase(&instance, input).await?
-        };
+            self.import_phrase(&instance, input).await
+        }
+        .map_err(rescan_hint)?;
         let addresses = added
             .iter()
             .map(|(index, address)| ScannedAddress {
@@ -899,6 +900,17 @@ async fn scan_on(
 
 /// `explicit` when given, else a name typed at an interactive terminal. Validation is the
 /// instance's.
+/// Points a name already in use at `profile rescan`, the usual intent of importing it again.
+fn rescan_hint(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast_ref::<InstanceError>() {
+        Some(InstanceError::Profile(ProfileError::DuplicateName(name))) => failure::usage(format!(
+            "profile name `{name}` is already used; to scan it again, run `edw profile rescan -p \
+             {name}`, or import it under another --name"
+        )),
+        _ => error,
+    }
+}
+
 fn prompt_profile_name(
     explicit: Option<String>,
     input: Input,
@@ -990,6 +1002,19 @@ fn shaped_like_key(name: &str) -> bool {
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_used_name_points_at_rescan() {
+        let used = InstanceError::Profile(ProfileError::DuplicateName("ledger".to_string()));
+
+        let error = rescan_hint(used.into());
+
+        assert!(
+            error
+                .to_string()
+                .contains("run `edw profile rescan -p ledger`")
+        );
+    }
 
     #[test]
     fn creation_and_import_accept_opt_out_but_default_to_extended() {
