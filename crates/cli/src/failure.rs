@@ -96,8 +96,7 @@ fn classify(cause: &(dyn Error + 'static)) -> Option<Class> {
     .then_some(Class::Locked)
 }
 
-/// `error` and its causes joined by ": ", leaving out a cause whose text the message so far already
-/// ends with, as when a wrapper's message includes its source.
+/// `error` and its causes joined by ": ", skipping a cause the message already ends with.
 pub fn describe(error: &anyhow::Error) -> String {
     let mut message = String::new();
     for cause in error.chain() {

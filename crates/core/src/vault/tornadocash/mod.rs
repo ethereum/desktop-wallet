@@ -825,7 +825,7 @@ impl From<TornadoVaultError> for VaultError {
     }
 }
 
-/// Marks notes deposited or spent by `events`.
+/// `error`'s message, without kohaku-rs's "signer error: " prefix on a signer failure.
 fn signer_message(error: &KeychainError) -> String {
     match error {
         KeychainError::Signer(error) => error.to_string(),
@@ -833,6 +833,7 @@ fn signer_message(error: &KeychainError) -> String {
     }
 }
 
+/// Marks notes deposited or spent by `events`.
 fn apply_events(notes: &mut [NoteRecord], events: &[SyncEvent]) {
     for event in events {
         match event {

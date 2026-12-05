@@ -898,8 +898,6 @@ async fn scan_on(
     }
 }
 
-/// `explicit` when given, else a name typed at an interactive terminal. Validation is the
-/// instance's.
 /// Points a name already in use at `profile rescan`, the usual intent of importing it again.
 fn rescan_hint(error: anyhow::Error) -> anyhow::Error {
     match error.downcast_ref::<InstanceError>() {
@@ -911,6 +909,8 @@ fn rescan_hint(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// `explicit` when given, else a name typed at an interactive terminal. Validation is the
+/// instance's.
 fn prompt_profile_name(
     explicit: Option<String>,
     input: Input,
