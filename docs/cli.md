@@ -108,7 +108,7 @@ Pool sync tries the Saga indexer when it is on (`https://saga.gordosoluciones.xy
 
 The data directory defaults to `~/.edw`, or `./.edw/` when there is no home directory. Earlier versions defaulted to `./.edw/` and read `DATA_DIR`; move that directory to `~/.edw`, or pass `--data-dir ./.edw`.
 
-Logs go to stderr at `warn` by default. `RUST_LOG`, when set, takes precedence over `-v` and `-q`.
+Logs go to stderr at `warn` by default. `RUST_LOG`, when set, takes precedence over `-v` and `-q`. The Ledger crates never log, since their debug output includes note signatures.
 
 ### Exit Codes
 

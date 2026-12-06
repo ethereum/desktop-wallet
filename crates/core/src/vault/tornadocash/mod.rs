@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    fmt,
     sync::{Arc, LazyLock},
 };
 
@@ -126,6 +127,10 @@ enum DepositError {
     Other(TornadoVaultError),
 }
 
+/// A kohaku-rs keychain error, shown without the prefix it puts on a signer failure.
+#[derive(Debug)]
+pub struct KeychainFailure(KeychainError);
+
 #[derive(Debug, thiserror::Error)]
 pub enum TornadoVaultError {
     #[error(transparent)]
@@ -138,9 +143,8 @@ pub enum TornadoVaultError {
     Provider(#[from] crate::network::NetworkEndpointError),
     #[error("syncer error: {0}")]
     Syncer(#[from] kohaku_tornadocash_syncer::SyncerError),
-    /// Shows only the signer's message, and has no source, since kohaku-rs's message repeats it.
-    #[error("{}", signer_message(.0))]
-    Keychain(KeychainError),
+    #[error(transparent)]
+    Keychain(KeychainFailure),
     #[error("withdrawal error: {0}")]
     Withdrawal(#[from] WithdrawalError),
     #[error("circuit artifacts error: {0}")]
@@ -163,7 +167,29 @@ pub enum TornadoVaultError {
 
 impl From<KeychainError> for TornadoVaultError {
     fn from(error: KeychainError) -> Self {
-        Self::Keychain(error)
+        Self::Keychain(KeychainFailure(error))
+    }
+}
+
+impl KeychainFailure {
+    /// The signer's own error for a signer failure, since kohaku-rs's message only prefixes it.
+    fn shown(&self) -> &(dyn std::error::Error + 'static) {
+        match &self.0 {
+            KeychainError::Signer(error) => error,
+            error => error,
+        }
+    }
+}
+
+impl fmt::Display for KeychainFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.shown(), f)
+    }
+}
+
+impl std::error::Error for KeychainFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.shown().source()
     }
 }
 
@@ -825,14 +851,6 @@ impl From<TornadoVaultError> for VaultError {
     }
 }
 
-/// `error`'s message, without kohaku-rs's "signer error: " prefix on a signer failure.
-fn signer_message(error: &KeychainError) -> String {
-    match error {
-        KeychainError::Signer(error) => error.to_string(),
-        error => error.to_string(),
-    }
-}
-
 /// Marks notes deposited or spent by `events`.
 fn apply_events(notes: &mut [NoteRecord], events: &[SyncEvent]) {
     for event in events {
@@ -964,13 +982,18 @@ mod tests {
     }
 
     #[test]
-    fn a_keychain_error_shows_only_the_signer_message() {
-        let error = TornadoVaultError::from(KeychainError::from(alloy_signer::Error::other(
-            "the device refused",
-        )));
+    fn a_signer_failure_shows_the_signer_message_and_keeps_its_cause() {
+        let signing = crate::signer::ledger::LedgerAccountError::Signing(
+            alloy_signer::Error::other("hidapi error"),
+        );
+        let error =
+            TornadoVaultError::from(KeychainError::from(alloy_signer::Error::other(signing)));
 
-        assert_eq!(error.to_string(), "the device refused");
-        assert!(std::error::Error::source(&error).is_none());
+        assert_eq!(error.to_string(), "the Ledger did not sign");
+        assert_eq!(
+            std::error::Error::source(&error).map(ToString::to_string),
+            Some("hidapi error".to_string())
+        );
     }
 
     #[test]

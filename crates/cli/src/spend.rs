@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use alloy_primitives::{Address, U256};
 use alloy_signer_local::PrivateKeySigner;
@@ -453,6 +453,12 @@ pub fn parse_tail_calls(raw: &str) -> Result<Vec<Call>, String> {
         };
         Ok(Call::new(target, data, value))
     }).collect()
+}
+
+/// The note requests spending `notes` makes: one per nonce, since notes on one nonce share it.
+pub fn spend_requests(notes: &[TornadoNote]) -> String {
+    let nonces: HashSet<u64> = notes.iter().map(|note| note.nonce).collect();
+    note_requests(nonces.len())
 }
 
 /// `count` note requests, as the device prompts for them.

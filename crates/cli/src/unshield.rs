@@ -14,8 +14,8 @@ use crate::{
     report::Report,
     spend::{
         AmountArgs, Consent, Keys, ShieldedWithdrawal, confirm, declined, ensure_paymaster,
-        first_bundler, keep_fresh, note_requests, open_vault, parse_tail_calls, quote_shielded,
-        recipient_address, submit_shielded, tornado_asset,
+        first_bundler, keep_fresh, open_vault, parse_tail_calls, quote_shielded, recipient_address,
+        spend_requests, submit_shielded, tornado_asset,
     },
 };
 
@@ -183,7 +183,7 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
         bundler_urls: &bundler_urls,
     };
     if args.dry_run {
-        keys.confirm_on_device(&note_requests(notes.len()));
+        keys.confirm_on_device(&spend_requests(&notes));
         return emit_quote(
             global,
             withdrawal,
@@ -205,7 +205,7 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
     }
     keys.confirm_on_device(&format!(
         "{}, then the EIP-7702 delegation and the user operation",
-        note_requests(notes.len())
+        spend_requests(&notes)
     ));
     let submitted = submit_shielded(withdrawal).await?;
     keep_fresh(&instance, &profile, &fresh).await;

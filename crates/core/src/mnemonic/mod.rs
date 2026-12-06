@@ -46,6 +46,8 @@ pub enum MnemonicError {
     DuplicatePhrase { index: u32 },
     #[error("this signer is already stored")]
     DuplicateSigner { index: u32 },
+    #[error("this seed is already stored, as a Ledger or a recovery phrase")]
+    DuplicateSeed { index: u32 },
     #[error("keyring entry {0} is an external signer, not a recovery phrase")]
     NotAPhrase(u32),
     #[error("EOA scan exceeded {0} addresses without an unused gap")]

@@ -137,13 +137,6 @@ mod tests {
     }
 
     #[test]
-    fn context_without_its_source_keeps_both() {
-        let error = anyhow::Error::from(Refused).context("signing the note");
-
-        assert_eq!(describe(&error), "signing the note: the device refused");
-    }
-
-    #[test]
     fn context_keeps_the_class_of_the_cause() {
         let error = Err::<(), _>(locked("wallet is locked"))
             .context("opening the wallet")

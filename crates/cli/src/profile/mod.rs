@@ -11,9 +11,9 @@ use clap::{ArgGroup, Args, Subcommand};
 use edw_core::{
     external_signer::ExternalSigner,
     instance::{Instance, InstanceError},
-    mnemonic::scan::EoaScan,
+    mnemonic::{MnemonicError, scan::EoaScan},
     network::NetworkEndpoint,
-    profile::{ProfileError, ProfileRecord},
+    profile::ProfileRecord,
     signer::{
         Signer,
         ledger::{LedgerAccount, LedgerDevice},
@@ -448,17 +448,20 @@ impl ImportArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
         let input = global.input();
+        let imported = if self.ledger {
+            self.import_ledger(&instance, input).await
+        } else {
+            self.import_phrase(&instance, input).await
+        };
         let Imported {
             profile,
             keys,
             next_unused,
             added,
-        } = if self.ledger {
-            self.import_ledger(&instance, input).await
-        } else {
-            self.import_phrase(&instance, input).await
-        }
-        .map_err(rescan_hint)?;
+        } = match imported {
+            Ok(imported) => imported,
+            Err(error) => return Err(rescan_hint(error, &instance.profiles().await?, self.index)),
+        };
         let addresses = added
             .iter()
             .map(|(index, address)| ScannedAddress {
@@ -898,15 +901,41 @@ async fn scan_on(
     }
 }
 
-/// Points a name already in use at `profile rescan`, the usual intent of importing it again.
-fn rescan_hint(error: anyhow::Error) -> anyhow::Error {
-    match error.downcast_ref::<InstanceError>() {
-        Some(InstanceError::Profile(ProfileError::DuplicateName(name))) => failure::usage(format!(
-            "profile name `{name}` is already used; to scan it again, run `edw profile rescan -p \
-             {name}`, or import it under another --name"
-        )),
-        _ => error,
-    }
+/// Points the re-import of a stored seed at `profile rescan` on the profile holding it, preferring
+/// the one at `profile_index`.
+fn rescan_hint(
+    error: anyhow::Error,
+    profiles: &[ProfileRecord],
+    profile_index: u32,
+) -> anyhow::Error {
+    let Some(InstanceError::Mnemonic(
+        MnemonicError::DuplicatePhrase { index }
+        | MnemonicError::DuplicateSigner { index }
+        | MnemonicError::DuplicateSeed { index },
+    )) = error.downcast_ref::<InstanceError>()
+    else {
+        return error;
+    };
+    let mut holding: Vec<&ProfileRecord> = profiles
+        .iter()
+        .filter(|profile| profile.mnemonic_index == *index)
+        .collect();
+    holding.sort_by_key(|profile| (profile.profile_index != profile_index, profile.key()));
+    let Some(profile) = holding.first() else {
+        return error;
+    };
+    let selector = Some(selector_of(profile, profiles))
+        .filter(|selector| {
+            selector
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+        })
+        .unwrap_or_else(|| key_of(profile));
+    anyhow::anyhow!(
+        "{}; it is profile `{}`, so to scan it again, run `edw profile rescan -p {selector}`",
+        failure::describe(&error),
+        profile.display_name()
+    )
 }
 
 /// `explicit` when given, else a name typed at an interactive terminal. Validation is the
@@ -1004,15 +1033,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_used_name_points_at_rescan() {
-        let used = InstanceError::Profile(ProfileError::DuplicateName("ledger".to_string()));
+    fn a_stored_seed_points_at_rescan_on_its_profile() {
+        let profiles = [
+            ProfileRecord::new(0, 0, Some("phrase".to_string())),
+            ProfileRecord::new(1, 0, Some("my ledger".to_string())),
+            ProfileRecord::new(1, 2, Some("ledger".to_string())),
+        ];
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
 
-        let error = rescan_hint(used.into());
+        let error = rescan_hint(stored.into(), &profiles, 2);
 
         assert!(
             error
                 .to_string()
-                .contains("run `edw profile rescan -p ledger`")
+                .ends_with("run `edw profile rescan -p ledger`")
+        );
+    }
+
+    #[test]
+    fn a_profile_name_unsafe_in_a_shell_is_given_by_key() {
+        let profiles = [ProfileRecord::new(1, 0, Some("my ledger".to_string()))];
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
+
+        let error = rescan_hint(stored.into(), &profiles, 0);
+
+        assert!(
+            error
+                .to_string()
+                .ends_with("run `edw profile rescan -p 1/0`")
         );
     }
 

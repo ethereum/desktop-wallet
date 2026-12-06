@@ -155,8 +155,8 @@ impl Instance {
 
     /// Stores `phrase` and creates exactly one profile on it, at `profile_index`.
     ///
-    /// Checks the profile name and index first, so a profile that cannot be created stores no
-    /// phrase.
+    /// Checks the phrase, then the profile name and index, so a profile that cannot be created
+    /// stores no phrase.
     pub async fn import_profile(
         &self,
         phrase: Zeroizing<String>,
@@ -165,6 +165,7 @@ impl Instance {
     ) -> Result<(MnemonicRecord, ProfileRecord), InstanceError> {
         let keyring = self.keyring();
         let profiles = self.profile_index();
+        keyring.check_new_mnemonic(&phrase).await?;
         let candidate = ProfileRecord::new(keyring.next_index().await?, profile_index, name);
         profiles.check_can_create(&candidate).await?;
 
@@ -177,8 +178,8 @@ impl Instance {
 
     /// Stores `signer` and creates exactly one profile on it, at `profile_index`.
     ///
-    /// Checks the profile name and index first, so a profile that cannot be created stores no
-    /// signer.
+    /// Checks the signer, then the profile name and index, so a profile that cannot be created
+    /// stores no signer.
     pub async fn import_external_profile(
         &self,
         signer: ExternalSigner,
@@ -187,6 +188,7 @@ impl Instance {
     ) -> Result<(ExternalSignerRecord, ProfileRecord), InstanceError> {
         let keyring = self.keyring();
         let profiles = self.profile_index();
+        keyring.check_new_external_signer(&signer).await?;
         let candidate = ProfileRecord::new(keyring.next_index().await?, profile_index, name);
         profiles.check_can_create(&candidate).await?;
 

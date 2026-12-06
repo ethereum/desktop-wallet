@@ -62,8 +62,8 @@ pub struct LedgerAccount {
 /// The Tornado note key of one profile on a connected Ledger running EDW Signer.
 ///
 /// The first signature of each message waits for confirmation on the device; a repeat on the same
-/// signer comes from memory, which is wiped when the signer is dropped. Only EDW Signer derives
-/// the note key, and it signs only with Blind signing on.
+/// signer comes from memory, and that copy is wiped when the signer is dropped. Only EDW Signer
+/// derives the note key, and it signs only with Blind signing on.
 pub struct LedgerNoteSigner {
     signer: LedgerSigner,
     requests: Requests,
@@ -75,8 +75,10 @@ pub struct LedgerNoteSigner {
 struct Requests(Arc<AtomicUsize>);
 
 /// Note signatures by EIP-712 signing hash, so a command asks the device once per note.
+///
+/// Boxed, so a growing table moves pointers and leaves no copy of a signature behind.
 #[derive(Default)]
-struct SignatureCache(std::sync::Mutex<HashMap<B256, Zeroizing<[u8; 65]>>>);
+struct SignatureCache(std::sync::Mutex<HashMap<B256, Box<Zeroizing<[u8; 65]>>>>);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerAccountError {
@@ -109,9 +111,7 @@ impl LedgerDevice {
     /// Returns [`LedgerAccountError::NotReady`] if no Ledger is found, and
     /// [`LedgerAccountError::Device`] for any other device failure.
     pub async fn connect() -> Result<Self, LedgerAccountError> {
-        let transport = Ledger::init()
-            .await
-            .map_err(|error| device_error(LedgerError::LedgerError(error)))?;
+        let transport = Ledger::init().await.map_err(LedgerError::LedgerError)?;
         Ok(Self {
             transport: Arc::new(Mutex::new(transport)),
             requests: Requests::default(),
@@ -166,9 +166,7 @@ impl LedgerDevice {
     }
 
     async fn signer(&self, path: HDPath) -> Result<LedgerSigner, LedgerAccountError> {
-        LedgerSigner::new_with_transport(path, None, self.transport.clone())
-            .await
-            .map_err(device_error)
+        Ok(LedgerSigner::new_with_transport(path, None, self.transport.clone()).await?)
     }
 }
 
@@ -184,10 +182,10 @@ impl LedgerAccount {
         address_index: u32,
         profile_index: u32,
     ) -> Result<Address, LedgerAccountError> {
-        self.signer
+        Ok(self
+            .signer
             .get_address_with_path(&standard_path(address_index, profile_index)?)
-            .await
-            .map_err(device_error)
+            .await?)
     }
 
     /// [`crate::mnemonic::Mnemonic::scan_standard_eoas`], reading each address from the device.
@@ -237,6 +235,9 @@ impl AlloySigner for LedgerNoteSigner {
             .sign_typed_data(payload, domain)
             .await
             .map_err(|error| alloy_signer::Error::other(typed_data_error(error)))?;
+        if signature.recover_address_from_prehash(&hash)? != self.address() {
+            return Err(alloy_signer::Error::other(LedgerAccountError::WrongDevice));
+        }
         self.signatures.insert(hash, &signature);
         Ok(signature)
     }
@@ -318,6 +319,16 @@ impl Signer for LedgerAccount {
     }
 }
 
+impl From<LedgerError> for LedgerAccountError {
+    fn from(error: LedgerError) -> Self {
+        if is_not_ready(&error) {
+            Self::NotReady
+        } else {
+            Self::Device(error)
+        }
+    }
+}
+
 impl From<LedgerAccountError> for SignerError {
     fn from(err: LedgerAccountError) -> Self {
         match err {
@@ -348,7 +359,7 @@ impl SignatureCache {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(hash, Zeroizing::new(signature.as_bytes()));
+            .insert(hash, Box::new(Zeroizing::new(signature.as_bytes())));
     }
 }
 
@@ -392,7 +403,7 @@ fn authorization_error(error: LedgerError) -> LedgerAccountError {
         | LedgerError::LedgerError(TransportError::BadRetcode(
             APDUResponseCodes::InsNotSupported,
         )) => LedgerAccountError::DelegationOff,
-        error => device_error(error),
+        error => error.into(),
     }
 }
 
@@ -403,14 +414,6 @@ fn note_key_error(error: LedgerAccountError) -> LedgerAccountError {
             APDUResponseCodes::InvalidData,
         ))) => LedgerAccountError::NotReady,
         error => error,
-    }
-}
-
-fn device_error(error: LedgerError) -> LedgerAccountError {
-    if is_not_ready(&error) {
-        LedgerAccountError::NotReady
-    } else {
-        LedgerAccountError::Device(error)
     }
 }
 
@@ -533,7 +536,7 @@ mod tests {
 
     #[test]
     fn the_note_path_refused_by_another_app_is_not_ready() {
-        let error = note_key_error(device_error(LedgerError::LedgerError(
+        let error = note_key_error(LedgerAccountError::from(LedgerError::LedgerError(
             TransportError::BadRetcode(APDUResponseCodes::InvalidData),
         )));
 
@@ -542,14 +545,14 @@ mod tests {
 
     #[test]
     fn a_closed_ethereum_app_is_not_ready() {
-        let error = device_error(LedgerError::UnexpectedNullResponse);
+        let error = LedgerAccountError::from(LedgerError::UnexpectedNullResponse);
 
         assert!(matches!(error, LedgerAccountError::NotReady));
     }
 
     #[test]
     fn a_locked_or_missing_device_is_not_ready() {
-        let error = device_error(LedgerError::LedgerError(
+        let error = LedgerAccountError::from(LedgerError::LedgerError(
             TransportError::NativeTransportError(NativeTransportError::DeviceNotFound),
         ));
 
@@ -565,7 +568,7 @@ mod tests {
 
     #[test]
     fn another_app_open_is_not_ready() {
-        let error = device_error(LedgerError::LedgerError(TransportError::BadRetcode(
+        let error = LedgerAccountError::from(LedgerError::LedgerError(TransportError::BadRetcode(
             APDUResponseCodes::ClaNotSupported,
         )));
 

@@ -151,7 +151,7 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
         plan_pools(args, input, &asset, chain_id, &instance, &profile, &vault).await?;
     if args.prepare {
         vault.store().sync(&pools).await?;
-        keys.confirm_on_device(&note_requests(pools.len()));
+        keys.confirm_on_device(&deposit_requests(pools.len()));
         let deposits = vault.prepare_deposits(&pools).await?;
         return prepared_report(deposits)?.emit(global.mode());
     }
@@ -233,8 +233,13 @@ fn device_requests(notes: usize, batched: bool, payer: Address) -> String {
     } else {
         "the deposit transaction".to_string()
     };
+    format!("{}, then {send}", deposit_requests(notes))
+}
+
+/// The note requests a shield of `notes` makes.
+fn deposit_requests(notes: usize) -> String {
     format!(
-        "{}, plus 1 for each note already on chain, then {send}",
+        "{}, plus 1 for each note already on chain",
         note_requests(notes)
     )
 }
