@@ -40,7 +40,7 @@ pub const LEDGER_7702_DELEGATE: Address = address!("0x4Cd241E8d1510e30b2076397af
 
 const HARDENED: u32 = 1 << 31;
 
-/// One connection to a Ledger running EDW Signer, which every signer on it shares.
+/// One connection to a Ledger, which every signer on it shares.
 ///
 /// Opening the device a second time while a connection is open locks it, so one command makes
 /// all of its signers from one connection.
@@ -50,19 +50,17 @@ pub struct LedgerDevice {
     requests: Requests,
 }
 
-/// A [`Signer`] for one standard address on a connected Ledger running EDW Signer.
+/// A [`Signer`] for one standard address on a connected Ledger.
 ///
-/// Each signature waits for confirmation on the device. Not registered with the signer
-/// factory, so an executor or vault cannot be persisted over it.
+/// Not registered with the signer factory, so an executor or vault cannot be persisted over it.
 pub struct LedgerAccount {
     signer: LedgerSigner,
     requests: Requests,
 }
 
-/// The Tornado note key of one profile on a connected Ledger running EDW Signer.
+/// The Tornado note key of one profile on a connected Ledger.
 ///
-/// The first signature of each message waits for confirmation on the device; a repeat on the same
-/// signer comes from memory, and that copy is wiped when the signer is dropped. Only EDW Signer
+/// A repeated message is signed from memory, wiped when the signer is dropped. Only EDW Signer
 /// derives the note key, and it signs only with Blind signing on.
 pub struct LedgerNoteSigner {
     signer: LedgerSigner,

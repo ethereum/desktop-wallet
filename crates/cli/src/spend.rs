@@ -455,7 +455,7 @@ pub fn parse_tail_calls(raw: &str) -> Result<Vec<Call>, String> {
     }).collect()
 }
 
-/// The note requests spending `notes` makes: one per nonce, since notes on one nonce share it.
+/// The note requests spending `notes` makes: one per nonce, as notes on a nonce share a signature.
 pub fn spend_requests(notes: &[TornadoNote]) -> String {
     let nonces: HashSet<u64> = notes.iter().map(|note| note.nonce).collect();
     note_requests(nonces.len())

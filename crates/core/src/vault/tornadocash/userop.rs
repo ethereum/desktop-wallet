@@ -161,7 +161,7 @@ pub enum UserOpError {
     #[error(transparent)]
     Receipt(#[from] PendingUserOperationError),
     #[error("signing failed: {0}")]
-    Sign(String),
+    Sign(#[from] crate::signer::SignerError),
 }
 
 impl From<kohaku_tornadocash_paymaster::PaymasterError> for UserOpError {
@@ -267,9 +267,7 @@ impl<S: Signer + Send + Sync> QuotedWithdrawal<'_, S> {
         if !fits(&mut signable, &proven, fee) {
             return Err(UserOpError::GasRose);
         }
-        let signed = crate::user_operation::sign(&signable, owner.as_ref())
-            .await
-            .map_err(|error| UserOpError::Sign(error.to_string()))?;
+        let signed = crate::user_operation::sign(&signable, owner.as_ref()).await?;
         let hash = bundlers.send_user_operation(&signed).await?.hash();
         Ok(PaymasterWithdrawal {
             hash,

@@ -66,8 +66,6 @@ pub enum BroadcastError {
     NoProvider,
     #[error(transparent)]
     Prepare(#[from] PrepareUserOperationError),
-    #[error("user operation signature: {0}")]
-    Signature(String),
     #[error(transparent)]
     Bundler(#[from] TransportError),
     #[error(transparent)]
