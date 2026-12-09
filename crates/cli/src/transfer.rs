@@ -511,7 +511,7 @@ async fn from_tornado(plan: &Plan<'_>) -> Result<(), anyhow::Error> {
         report.change = Some(format_eth(cost.change));
     }
     report.bundler = submitted.bundler().or(Some(bundler));
-    report.user_operation = Some(submitted.hash.0.to_string());
+    report.user_operation = Some(submitted.hash.to_string());
     report.transaction = Some(included.transaction.to_string());
     report.emit(plan.global.mode())
 }

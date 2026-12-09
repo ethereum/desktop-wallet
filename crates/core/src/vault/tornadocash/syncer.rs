@@ -64,11 +64,15 @@ impl NetworkEndpointSyncer {
 impl Syncer for NetworkEndpointSyncer {
     async fn sync_range(
         &self,
-        pool: &Pool,
+        pools: &[Pool],
         from_block: u64,
         to_block: u64,
-    ) -> Result<Snapshot, SyncerError> {
-        self.sync(pool, from_block, to_block).await
+    ) -> Result<Vec<Snapshot>, SyncerError> {
+        let mut snapshots = Vec::with_capacity(pools.len());
+        for pool in pools {
+            snapshots.push(self.sync(pool, from_block, to_block).await?);
+        }
+        Ok(snapshots)
     }
 }
 
@@ -136,14 +140,18 @@ where
 {
     async fn sync_range(
         &self,
-        pool: &Pool,
+        pools: &[Pool],
         from_block: u64,
         to_block: u64,
-    ) -> Result<Snapshot, SyncerError> {
+    ) -> Result<Vec<Snapshot>, SyncerError> {
         let Some(primary) = &self.primary else {
-            return self.fallback.sync_range(pool, from_block, to_block).await;
+            return self.fallback.sync_range(pools, from_block, to_block).await;
         };
-        chain_range(primary, &self.fallback, pool, from_block, to_block).await
+        let mut snapshots = Vec::with_capacity(pools.len());
+        for pool in pools {
+            snapshots.push(chain_range(primary, &self.fallback, pool, from_block, to_block).await?);
+        }
+        Ok(snapshots)
     }
 }
 
@@ -161,11 +169,15 @@ where
     P: Syncer,
     F: Syncer,
 {
-    let saga = match primary.sync_range(pool, from_block, to_block).await {
-        Ok(snapshot) => snapshot,
+    let pools = std::slice::from_ref(pool);
+    let saga = match primary.sync_range(pools, from_block, to_block).await {
+        Ok(mut snapshots) => snapshots.remove(0),
         Err(error) => {
             info!("Saga sync failed ({error}); reading the range from the endpoint");
-            return fallback.sync_range(pool, from_block, to_block).await;
+            return Ok(fallback
+                .sync_range(pools, from_block, to_block)
+                .await?
+                .remove(0));
         }
     };
 
@@ -174,7 +186,10 @@ where
             "Saga snapshot starts at {}, after the requested {from_block}; reading the range from the endpoint",
             saga.range().start
         );
-        return fallback.sync_range(pool, from_block, to_block).await;
+        return Ok(fallback
+            .sync_range(pools, from_block, to_block)
+            .await?
+            .remove(0));
     }
     if saga.range().end >= to_block {
         return Ok(saga);
@@ -186,15 +201,19 @@ where
         saga.range().end
     );
     let tail = fallback
-        .sync_range(pool, saga.range().end, to_block)
-        .await?;
+        .sync_range(pools, saga.range().end, to_block)
+        .await?
+        .remove(0);
     if tail.range().start != saga.range().end {
         info!(
             "Endpoint tail starts at {}, not {}; reading the whole range from the endpoint",
             tail.range().start,
             saga.range().end
         );
-        return fallback.sync_range(pool, from_block, to_block).await;
+        return Ok(fallback
+            .sync_range(pools, from_block, to_block)
+            .await?
+            .remove(0));
     }
 
     let mut events = saga.events().to_vec();
@@ -232,19 +251,20 @@ mod tests {
     impl Syncer for Script {
         async fn sync_range(
             &self,
-            pool: &Pool,
+            pools: &[Pool],
             from_block: u64,
             to_block: u64,
-        ) -> Result<Snapshot, SyncerError> {
+        ) -> Result<Vec<Snapshot>, SyncerError> {
             self.calls
                 .lock()
                 .expect("script lock")
                 .push((from_block, to_block));
-            let _ = pool;
+            let _ = pools;
             self.answers
                 .lock()
                 .expect("script lock")
                 .remove(0)
+                .map(|snapshot| vec![snapshot])
                 .map_err(|error| SyncerError::other(std::io::Error::other(error)))
         }
     }

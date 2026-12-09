@@ -240,7 +240,7 @@ pub async fn quote_shielded(
             .phrase
             .standard_address_key(withdrawal.fresh_index, withdrawal.profile_index)?,
     );
-    let bundlers = BundlerList::from_urls(chain_id, withdrawal.bundler_urls)?;
+    let bundlers = BundlerList::from_urls(withdrawal.bundler_urls)?;
     Ok(quote_paymaster_withdrawal(PaymasterWithdrawalRequest {
         vault: withdrawal.vault,
         provider,

@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
 
 use alloy_primitives::{Address, B256, U256};
 use alloy_signer::{Signer, k256::ecdsa::SigningKey};
@@ -17,6 +20,7 @@ use kohaku_tornadocash::{
     event::SyncEvent,
     merkle_tree::{MerkleProof, MerkleTree, MerkleTreeExt},
 };
+use kohaku_tornadocash_circuit::CircuitArtifacts;
 use kohaku_tornadocash_keychain::{Keychain, KeychainError, recover};
 use kohaku_tornadocash_syncer::{DynSyncer, Syncer};
 use tokio::sync::Mutex;
@@ -56,6 +60,14 @@ sol!(
         function balanceOf(address owner) external view returns (uint256);
     }
 );
+
+static CIRCUIT: LazyLock<Result<CircuitArtifacts, String>> = LazyLock::new(|| {
+    let compressed = include_bytes!("../../../data/tornado-artifacts.bin.br");
+    let mut bytes = Vec::new();
+    brotli::BrotliDecompress(&mut &compressed[..], &mut bytes)
+        .map_err(|error| error.to_string())?;
+    CircuitArtifacts::from_bytes(&bytes).map_err(|error| error.to_string())
+});
 
 /// `TornadoVault` stores assets as Tornado Cash notes derived from its signer.
 ///
@@ -118,6 +130,8 @@ pub enum TornadoVaultError {
     Keychain(#[from] KeychainError),
     #[error("withdrawal error: {0}")]
     Withdrawal(#[from] WithdrawalError),
+    #[error("circuit artifacts error: {0}")]
+    Circuit(String),
     #[error("invalid ERC-20 balance response: {0}")]
     TokenBalance(String),
     #[error("merkle tree error: {0}")]
@@ -493,7 +507,7 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
             return Err(TornadoVaultError::UnsupportedVaultId(to.clone()));
         };
         let (withdrawal, proof) = self.withdrawal_inputs(note, *recipient).await?;
-        let proven = withdrawal.prove(&proof, &mut rand::rng())?;
+        let proven = withdrawal.prove(&proof, circuit()?, &mut rand::rng())?;
         let call = proven.call();
         Ok(Call::new(call.target, call.input, call.value))
     }
@@ -594,7 +608,8 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
         let pool_db = self.pool_db(pool);
         let start = pool_db.latest_block().await?.unwrap_or(pool.deployed_block);
 
-        let snapshot = self.syncer.sync_range(pool, start, end).await?;
+        let pools = std::slice::from_ref(pool);
+        let snapshot = self.syncer.sync_range(pools, start, end).await?.remove(0);
         pool_db.put_snapshot(&snapshot).await?;
 
         // Another process may have advanced snapshots since this vault last built its tree.
@@ -728,6 +743,12 @@ fn approval(pool: &Pool) -> Option<Call> {
         .abi_encode()
         .into();
     Some(Call::new(*address, data, U256::ZERO))
+}
+
+fn circuit() -> Result<&'static CircuitArtifacts, TornadoVaultError> {
+    CIRCUIT
+        .as_ref()
+        .map_err(|error| TornadoVaultError::Circuit(error.clone()))
 }
 
 fn is_eq(pool: &Pool, asset: &AssetId) -> bool {

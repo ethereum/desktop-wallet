@@ -7,12 +7,12 @@ use alloy_primitives::{Address, TxHash, U256};
 use alloy_rpc_types_eth::{TransactionReceipt, TransactionRequest};
 use alloy_signer::Signer as AlloySigner;
 use alloy_signer_local::PrivateKeySigner;
+use alloy_transport::TransportError;
 use kohaku_userop_kit::{
-    builder::UserOperationBuilder,
-    bundler::Bundler,
-    smart_account::simple_7702_smart_account::{Call as UserOpCall, Simple7702SmartAccount},
-    user_operation::{
-        Authorization as UserOpAuthorization, UserOperation, UserOperationGasEstimate,
+    UserOperationRequest,
+    bundler::{Bundler, PrepareUserOperationError},
+    smart_account::{
+        Call as UserOpCall, SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08, Simple7702Account,
     },
 };
 
@@ -67,12 +67,12 @@ pub enum BroadcastError {
     EmptyUserOperation,
     #[error("this endpoint cannot submit a user operation")]
     NoProvider,
-    #[error("smart account: {0}")]
-    Account(String),
+    #[error(transparent)]
+    Prepare(#[from] PrepareUserOperationError),
     #[error("user operation signature: {0}")]
     Signature(String),
     #[error(transparent)]
-    Bundler(#[from] kohaku_userop_kit::bundler::BundlerError),
+    Bundler(#[from] TransportError),
     #[error(transparent)]
     BundlerList(#[from] BundlerListError),
     #[error("user operation {hash} was accepted but its receipt failed: {message}")]
@@ -297,73 +297,51 @@ pub async fn submit_user_operation(
     };
     let chain_id = endpoint.network_id().await?;
     let owner = AlloySigner::address(signer);
-    let account = Simple7702SmartAccount::new(provider, owner, chain_id);
+    let account = Simple7702Account::new(
+        provider,
+        owner,
+        SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08,
+        chain_id,
+    )
+    .redelegate();
     let user_calls = calls
         .iter()
         .map(|call| UserOpCall {
-            target: call.target,
+            to: call.target,
             value: call.value,
             data: call.data.clone(),
         })
         .collect::<Vec<_>>();
-    let mut operation = UserOperationBuilder::new_with_smart_account(&account)
-        .await
-        .map_err(|error| BroadcastError::Account(error.to_string()))?
-        .with_call(&user_calls)
-        .build();
-    if already_delegated(endpoint, owner, &operation.user_op).await? {
-        operation.user_op.authorization = UserOpAuthorization::None;
-    }
-    let bundlers = BundlerList::from_urls(chain_id, bundler_urls)?;
-    let gas = bundlers.estimate_gas(&operation, None).await?;
-    apply_gas(&mut operation.user_op, gas);
-    let signed_operation = operation
+    let bundlers = BundlerList::from_urls(bundler_urls)?;
+    let signable_operation = bundlers
+        .prepare(&account, UserOperationRequest::new().with_calls(user_calls))
+        .await?;
+    let signed_operation = signable_operation
         .sign(signer)
         .await
         .map_err(|error| BroadcastError::Signature(error.to_string()))?;
-    let hash = bundlers.send_user_operation(&signed_operation).await?;
+    let pending_user_operation = bundlers.send_user_operation(&signed_operation).await?;
+    let hash = pending_user_operation.hash();
     let bundler = bundlers.accepted_url();
-    let receipt = bundlers.wait_for_receipt(hash).await.map_err(|error| {
-        BroadcastError::UserOperationReceipt {
-            hash: format!("{:#x}", hash.0),
+    let receipt = pending_user_operation
+        .get_receipt()
+        .await
+        .map_err(|error| BroadcastError::UserOperationReceipt {
+            hash: format!("{hash:#x}"),
             message: error.to_string(),
-        }
-    })?;
+        })?;
     let transaction = receipt.receipt.transaction_hash;
     if !receipt.success {
         return Err(BroadcastError::UserOperationReverted {
-            user_op: format!("{:#x}", hash.0),
+            user_op: format!("{hash:#x}"),
             transaction: format!("{transaction:#x}"),
         });
     }
     Ok(SubmittedUserOperation {
-        hash: format!("{:#x}", hash.0),
+        hash: format!("{hash:#x}"),
         transaction: format!("{transaction:#x}"),
         bundler,
     })
-}
-
-async fn already_delegated(
-    endpoint: &dyn NetworkEndpoint,
-    owner: Address,
-    operation: &UserOperation,
-) -> Result<bool, BroadcastError> {
-    let UserOpAuthorization::Eip7702(authorization) = &operation.authorization else {
-        return Err(BroadcastError::Account(
-            "missing 7702 authorization".to_string(),
-        ));
-    };
-    Ok(endpoint.delegation_of(owner).await? == Some(authorization.address))
-}
-
-fn apply_gas(operation: &mut UserOperation, gas: UserOperationGasEstimate) {
-    operation.call_gas_limit = gas.call_gas_limit;
-    operation.verification_gas_limit = gas.verification_gas_limit;
-    operation.pre_verification_gas = gas.pre_verification_gas;
-    operation.paymaster_verification_gas_limit = gas.paymaster_verification_gas_limit;
-    operation.paymaster_post_op_gas_limit = gas.paymaster_post_op_gas_limit;
-    operation.max_fee_per_gas = gas.max_fee_per_gas;
-    operation.max_priority_fee_per_gas = gas.max_priority_fee_per_gas;
 }
 
 #[cfg(test)]
