@@ -1,15 +1,17 @@
 use std::sync::Arc;
 
-use alloy_node_bindings::Anvil;
 use alloy_primitives::{Address, U256};
-use alloy_provider::{Provider, ProviderBuilder};
+use alloy_provider::Provider;
 use alloy_signer_local::PrivateKeySigner;
 use edw_core::{
     database::memory::MemoryDatabase,
     network::{NetworkEndpoint, SimpleNetworkEndpoint},
-    vault::{VaultId, tornadocash::TornadoVault},
+    vault::{
+        VaultId,
+        tornadocash::{Asset, Pool, TornadoVault},
+    },
 };
-use kohaku_fork_kit::pool::deploy_pool;
+use kohaku_fork_kit::Fork;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -22,15 +24,19 @@ async fn test_tornado_vault() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(EnvFilter::new("info"))
         .try_init();
 
-    let anvil = Anvil::new().spawn();
-    let signer = PrivateKeySigner::from_slice(&anvil.first_key().to_bytes())?;
-    let provider = ProviderBuilder::new()
-        .wallet(signer)
-        .connect_http(anvil.endpoint().parse()?)
-        .erased();
+    let fork = Fork::spawn().await?;
+    let provider = fork.provider();
     let endpoint: Arc<dyn NetworkEndpoint> = Arc::new(SimpleNetworkEndpoint::new(provider.clone()));
 
-    let pool = deploy_pool(provider.clone(), None).await?;
+    let deployed = fork.tornado_pool(10_u128.pow(17)).await?;
+    let pool = Pool::new(
+        fork.chain_id(),
+        deployed.address,
+        Asset::ETH,
+        deployed.denomination_wei,
+        0,
+        None,
+    );
     info!("Deployed tornado pool at: {:?}", pool.address);
     let vault = TornadoVault::new(
         PrivateKeySigner::random(),

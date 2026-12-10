@@ -215,7 +215,7 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
         fee_token: notes[0].pool.symbol().to_uppercase(),
         tail_calls: tails.len(),
         bundler: submitted.bundler().unwrap_or(bundler),
-        user_operation: submitted.hash.0.to_string(),
+        user_operation: submitted.hash.to_string(),
         transaction: transaction.to_string(),
     }
     .emit(global.mode())

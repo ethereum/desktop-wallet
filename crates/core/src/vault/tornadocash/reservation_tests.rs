@@ -35,10 +35,20 @@ struct BlockingSigner {
 
 #[async_trait::async_trait]
 impl Syncer for PausedSyncer {
-    async fn sync_range(&self, pool: &Pool, from: u64, to: u64) -> Result<Snapshot, SyncerError> {
+    async fn sync_range(
+        &self,
+        pools: &[Pool],
+        from: u64,
+        to: u64,
+    ) -> Result<Vec<Snapshot>, SyncerError> {
         self.started.notify_one();
         self.release.notified().await;
-        Ok(Snapshot::new(pool.clone(), from..to, Vec::new()).expect("valid empty snapshot"))
+        Ok(pools
+            .iter()
+            .map(|pool| {
+                Snapshot::new(pool.clone(), from..to, Vec::new()).expect("valid empty snapshot")
+            })
+            .collect())
     }
 }
 
@@ -78,8 +88,18 @@ impl Database for FailNoteWrite {
 
 #[async_trait::async_trait]
 impl Syncer for EmptySyncer {
-    async fn sync_range(&self, pool: &Pool, from: u64, to: u64) -> Result<Snapshot, SyncerError> {
-        Ok(Snapshot::new(pool.clone(), from..to, Vec::new()).expect("valid empty snapshot"))
+    async fn sync_range(
+        &self,
+        pools: &[Pool],
+        from: u64,
+        to: u64,
+    ) -> Result<Vec<Snapshot>, SyncerError> {
+        Ok(pools
+            .iter()
+            .map(|pool| {
+                Snapshot::new(pool.clone(), from..to, Vec::new()).expect("valid empty snapshot")
+            })
+            .collect())
     }
 }
 

@@ -22,12 +22,14 @@ reqwest = { workspace = true }
 argon2 = { workspace = true }
 bip32 = { workspace = true }
 bip39 = { workspace = true }
+brotli = { workspace = true }
 chacha20poly1305 = { workspace = true }
 hkdf = { workspace = true }
 sha2 = { workspace = true }
 zeroize = { workspace = true }
 rand = { workspace = true }
 kohaku-tornadocash = { workspace = true }
+kohaku-tornadocash-circuit = { workspace = true }
 kohaku-tornadocash-keychain = { workspace = true }
 kohaku-tornadocash-paymaster = { workspace = true }
 kohaku-tornadocash-syncer = { workspace = true }

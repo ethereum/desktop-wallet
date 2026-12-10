@@ -2,22 +2,20 @@ use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_provider::{DynProvider, Provider};
 use alloy_signer::Signer;
 use alloy_signer_local::PrivateKeySigner;
-use alloy_sol_types::{SolCall, SolValue, sol};
+use alloy_sol_types::{SolCall, sol};
+use alloy_transport::TransportError;
 use kohaku_tornadocash::{Asset, Withdrawal, merkle_tree::MerkleProof};
-use kohaku_tornadocash_paymaster::UserOperationPaymasterExt;
+use kohaku_tornadocash_paymaster::TornadoPaymasterExt;
 use kohaku_userop_kit::{
-    builder::UserOperationBuilder,
-    bundler::Bundler,
-    signable_user_operation::SignableUserOperation,
+    SignableUserOperation, UserOperationGasLimits,
+    bundler::{Bundler, PendingUserOperation, PendingUserOperationError},
     smart_account::{
-        SmartAccount,
-        simple_7702_smart_account::{Call as UserOpCall, Simple7702SmartAccount},
+        Call as UserOpCall, SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08, Simple7702Account, SmartAccount,
     },
-    user_operation::{UserOperationGasEstimate, UserOperationHash},
 };
 
 use super::{
-    TornadoVault, TornadoVaultError,
+    TornadoVault, TornadoVaultError, circuit,
     estimation::{FundingBundler, seed_overrides},
     format_amount, format_eth,
 };
@@ -31,15 +29,6 @@ const FEE_ATTEMPTS: usize = 3;
 
 sol! {
     function transfer(address to, uint256 amount) external returns (bool);
-
-    struct TornadoPaymasterData {
-        address instance;
-        bytes proof;
-        bytes32 root;
-        bytes32 nullifierHash;
-        address recipient;
-        uint256 fee;
-    }
 }
 
 /// What [`quote_paymaster_withdrawal`] spends, and where the remainder goes.
@@ -77,7 +66,7 @@ pub struct QuotedWithdrawal<'a, S: Signer + Send + Sync> {
 
 /// A user operation a bundler has accepted. [`PaymasterWithdrawal::wait`] reads its receipt.
 pub struct PaymasterWithdrawal {
-    pub hash: UserOperationHash,
+    pub hash: B256,
     pub fee: U256,
     pub forwarded: Option<U256>,
     paid_out: Option<U256>,
@@ -111,7 +100,7 @@ struct Quoted {
 }
 
 struct QuoteInput<'a> {
-    account: &'a Simple7702SmartAccount<DynProvider>,
+    account: &'a Simple7702Account<DynProvider>,
     provider: &'a DynProvider,
     bundlers: &'a BundlerList,
     tails: &'a [UserOpCall],
@@ -152,10 +141,6 @@ pub enum UserOpError {
     GasRose,
     #[error("the sponsor fee kept changing while the forward was quoted (last fee {fee} ETH)")]
     Unstable { fee: String },
-    #[error("paymaster data has no fee")]
-    FeeMissing,
-    #[error("paymaster data: {0}")]
-    FeeDecode(String),
     #[error("user operation {user_op} was included in {transaction} and reverted")]
     Reverted {
         user_op: String,
@@ -173,9 +158,9 @@ pub enum UserOpError {
     #[error(transparent)]
     Paymaster(Box<kohaku_tornadocash_paymaster::PaymasterError>),
     #[error(transparent)]
-    SmartAccount(#[from] kohaku_userop_kit::smart_account::SmartAccountError),
+    Bundler(#[from] TransportError),
     #[error(transparent)]
-    Bundler(#[from] kohaku_userop_kit::bundler::BundlerError),
+    Receipt(#[from] PendingUserOperationError),
     #[error("signing failed: {0}")]
     Sign(String),
 }
@@ -198,11 +183,13 @@ impl PaymasterWithdrawal {
     /// # Errors
     /// Returns an error when the receipt times out, or the included operation reverted.
     pub async fn wait(&self) -> Result<IncludedWithdrawal, UserOpError> {
-        let receipt = self.bundlers.wait_for_receipt(self.hash).await?;
+        let receipt = PendingUserOperation::new(self.bundlers.root().clone(), self.hash)
+            .get_receipt()
+            .await?;
         let transaction = receipt.receipt.transaction_hash;
         if !receipt.success {
             return Err(UserOpError::Reverted {
-                user_op: self.hash.0.to_string(),
+                user_op: self.hash.to_string(),
                 transaction: transaction.to_string(),
             });
         }
@@ -276,7 +263,7 @@ impl<S: Signer + Send + Sync> QuotedWithdrawal<'_, S> {
         } = self;
         let mut calls = proven_withdrawals(vault, notes, owner.address()).await?;
         calls.extend(after_withdrawals);
-        signable.user_op.call_data = Simple7702SmartAccount::<DynProvider>::abi_encode_call(&calls);
+        signable.user_op.call_data = Simple7702Account::<DynProvider>::encode_calls(&calls);
         let proven = bundlers.estimate_gas(&signable, None).await?;
         if !fits(&mut signable, &proven, fee) {
             return Err(UserOpError::GasRose);
@@ -285,7 +272,7 @@ impl<S: Signer + Send + Sync> QuotedWithdrawal<'_, S> {
             .sign(&owner)
             .await
             .map_err(|error| UserOpError::Sign(error.to_string()))?;
-        let hash = bundlers.send_user_operation(&signed).await?;
+        let hash = bundlers.send_user_operation(&signed).await?.hash();
         Ok(PaymasterWithdrawal {
             hash,
             fee,
@@ -329,10 +316,7 @@ where
     } = request;
 
     let sponsor = notes.first().ok_or(UserOpError::Empty)?;
-    if sponsor.pool.asset != Asset::ETH {
-        return Err(UserOpError::MissingPaymaster(sponsor.pool.id()));
-    }
-    if sponsor.pool.paymaster.is_none() {
+    if sponsor.pool.asset != Asset::ETH || sponsor.pool.paymaster.is_none() {
         return Err(UserOpError::MissingPaymaster(sponsor.pool.id()));
     }
     if forward_to.is_some() && !tail_calls.is_empty() && asset != &Asset::ETH {
@@ -360,7 +344,7 @@ where
     };
     let withdrawals = tails.len();
     tails.extend(tail_calls.iter().map(|call| UserOpCall {
-        target: call.target,
+        to: call.target,
         value: call.value,
         data: call.data.clone(),
     }));
@@ -375,7 +359,12 @@ where
         .filter(|note| note.pool.asset == Asset::ETH)
         .map(|note| U256::from(note.pool.amount_wei))
         .sum::<U256>();
-    let account = Simple7702SmartAccount::new(provider.clone(), fresh, chain_id);
+    let account = Simple7702Account::new(
+        provider.clone(),
+        fresh,
+        SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08,
+        chain_id,
+    );
     let funding = seed_overrides(&provider, &sponsor.pool, fresh).await?;
     let mut rng = rand::rng();
     let quoted = quote_until_settled(
@@ -415,7 +404,7 @@ where
 
 /// Raises `op`'s gas limits to `proven` where it needs more, unless that would cost more than
 /// `fee`, which the paymaster requires to cover the operation's maximum gas cost.
-fn fits(op: &mut SignableUserOperation, proven: &UserOperationGasEstimate, fee: U256) -> bool {
+fn fits(op: &mut SignableUserOperation, proven: &UserOperationGasLimits, fee: U256) -> bool {
     let mut raised = op.user_op.clone();
     raised.call_gas_limit = raised.call_gas_limit.max(proven.call_gas_limit);
     raised.verification_gas_limit = raised
@@ -452,8 +441,7 @@ async fn quote_until_settled(
         if pass > 0 {
             eprintln!("Quoting the fee again so the forward matches it.");
         }
-        let signable = quote(input, &calls, withdrawal.clone(), proof, rng).await?;
-        let fee = proven_fee(&signable)?;
+        let (signable, fee) = quote(input, &calls, withdrawal.clone(), proof, rng).await?;
         let asset_fee = if input.asset == &Asset::ETH {
             fee
         } else {
@@ -504,12 +492,12 @@ fn forward_calls(
     if let Some(target) = forward_to.filter(|_| !available.is_zero()) {
         calls.push(match super::token_address(asset) {
             Some(token) => UserOpCall {
-                target: token,
+                to: token,
                 value: U256::ZERO,
                 data: transferCall::new((target, available)).abi_encode().into(),
             },
             None => UserOpCall {
-                target,
+                to: target,
                 value: available,
                 data: Bytes::new(),
             },
@@ -528,7 +516,7 @@ async fn placeholder_withdrawals<S: Signer + Send + Sync>(
         let (withdrawal, proof) = vault.withdrawal_inputs(note, fresh).await?;
         let call = withdrawal.prove_dummy(&proof).call();
         calls.push(UserOpCall {
-            target: call.target,
+            to: call.target,
             value: call.value,
             data: call.input,
         });
@@ -556,7 +544,7 @@ async fn proven_withdrawals<S: Signer + Send + Sync>(
         );
         let call = vault.withdraw(note, &VaultId::Address(fresh)).await?;
         calls.push(UserOpCall {
-            target: call.target,
+            to: call.target,
             value: call.value,
             data: call.data,
         });
@@ -570,36 +558,24 @@ async fn quote(
     withdrawal: Withdrawal,
     proof: &MerkleProof,
     rng: &mut impl rand::CryptoRng,
-) -> Result<SignableUserOperation, UserOpError> {
-    let calls = calls.to_vec();
-    let builder = UserOperationBuilder::new_with_smart_account(input.account)
-        .await?
-        .with_call(&calls)
-        .with_tornado_paymaster(
-            withdrawal,
-            proof,
-            input.provider,
-            &FundingBundler {
-                inner: input.bundlers,
-                funding: input.funding,
-            },
-            rng,
-        )
-        .await?;
-    Ok(builder.build())
-}
-
-fn proven_fee(op: &SignableUserOperation) -> Result<U256, UserOpError> {
-    let Some(data) = op.user_op.paymaster_data.as_deref() else {
-        return Err(UserOpError::FeeMissing);
-    };
-    paymaster_fee(data)
-}
-
-fn paymaster_fee(data: &[u8]) -> Result<U256, UserOpError> {
-    let decoded = TornadoPaymasterData::abi_decode(data)
-        .map_err(|error| UserOpError::FeeDecode(error.to_string()))?;
-    Ok(decoded.fee)
+) -> Result<(SignableUserOperation, U256), UserOpError> {
+    let call_data = Simple7702Account::<DynProvider>::encode_calls(calls);
+    let (mut signable, fee) = FundingBundler {
+        inner: input.bundlers,
+        funding: input.funding,
+        call_data: &call_data,
+    }
+    .prepare_tornado_withdrawal(
+        input.account,
+        withdrawal,
+        proof,
+        input.provider,
+        circuit()?,
+        rng,
+    )
+    .await?;
+    signable.user_op.call_data = call_data;
+    Ok((signable, fee))
 }
 
 fn settle(sum: U256, paid_out: Option<U256>, before: U256, after: U256) -> Option<(U256, U256)> {
@@ -620,40 +596,32 @@ fn short(fee: U256, available: U256, required: U256) -> UserOpError {
 
 #[cfg(test)]
 mod tests {
-    use alloy_sol_types::Eip712Domain;
+    use kohaku_userop_kit::UserOperation;
 
     use super::*;
 
-    fn gas(pre_verification_gas: u128) -> UserOperationGasEstimate {
-        UserOperationGasEstimate {
+    fn gas(pre_verification_gas: u128) -> UserOperationGasLimits {
+        UserOperationGasLimits {
             pre_verification_gas,
             verification_gas_limit: 100,
             call_gas_limit: 100,
             paymaster_verification_gas_limit: Some(100),
             paymaster_post_op_gas_limit: Some(100),
-            max_fee_per_gas: 1,
-            max_priority_fee_per_gas: 1,
         }
     }
 
     fn quoted() -> SignableUserOperation {
-        UserOperationBuilder::<()>::new(Address::ZERO, Address::ZERO, Eip712Domain::default())
-            .with_gas(gas(100))
-            .build()
-    }
-
-    #[test]
-    fn fee_decodes_direct_tornado_paymaster_data() {
-        let data = TornadoPaymasterData {
-            instance: Address::repeat_byte(1),
-            proof: Bytes::from(vec![2; 256]),
-            root: B256::repeat_byte(3),
-            nullifierHash: B256::repeat_byte(4),
-            recipient: Address::repeat_byte(5),
-            fee: U256::from(123_456),
-        }
-        .abi_encode();
-        assert_eq!(paymaster_fee(&data).unwrap(), U256::from(123_456));
+        let mut op = SignableUserOperation::new(
+            UserOperation {
+                max_fee_per_gas: 1,
+                max_priority_fee_per_gas: 1,
+                ..UserOperation::default()
+            },
+            Address::ZERO,
+            1,
+        );
+        op.user_op.set_gas_limits(gas(100));
+        op
     }
 
     #[test]
@@ -685,7 +653,7 @@ mod tests {
     #[test]
     fn eth_tail_can_be_followed_by_a_remainder_sweep() {
         let tail = UserOpCall {
-            target: Address::repeat_byte(1),
+            to: Address::repeat_byte(1),
             value: U256::from(70),
             data: Bytes::new(),
         };
@@ -693,7 +661,7 @@ mod tests {
         let calls = forward_calls(&[tail], Some(recipient), U256::from(20), &Asset::ETH);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].value, U256::from(70));
-        assert_eq!(calls[1].target, recipient);
+        assert_eq!(calls[1].to, recipient);
         assert_eq!(calls[1].value, U256::from(20));
         assert_eq!(
             settle(

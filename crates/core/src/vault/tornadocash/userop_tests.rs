@@ -1,17 +1,10 @@
 //! Local end-to-end coverage; requires `alto` and `anvil` on PATH.
 use std::sync::Arc;
 
-use alloy_node_bindings::Anvil;
 use alloy_primitives::{Address, Bytes, U256};
-use alloy_provider::{DynProvider, Provider, ProviderBuilder};
+use alloy_provider::Provider;
 use alloy_signer_local::PrivateKeySigner;
-use kohaku_fork_kit::{
-    alto::AltoBuilder,
-    entry_point::deploy_entry_point,
-    paymaster::{allow_instance, deploy_paymaster},
-    pool::deploy_pool,
-    simple_account::deploy_simple_account,
-};
+use kohaku_fork_kit::Fork;
 use kohaku_tornadocash::Pool;
 
 use super::{Asset, PaymasterWithdrawalRequest, TornadoVault, quote_paymaster_withdrawal};
@@ -22,36 +15,26 @@ use crate::{
     network::{NetworkEndpoint, SimpleNetworkEndpoint},
 };
 
-async fn sponsored_pool(
-    provider: &DynProvider,
-    entrypoint: Address,
-) -> Result<Pool, Box<dyn std::error::Error>> {
-    let mut pool = deploy_pool(provider.clone(), None).await?;
-    let paymaster = deploy_paymaster(
-        provider.clone(),
-        entrypoint,
-        Address::repeat_byte(0x11),
-        Address::repeat_byte(0x22),
-    )
-    .await?;
-    allow_instance(provider.clone(), paymaster, pool.address).await?;
-    pool.paymaster = Some(paymaster);
-    Ok(pool)
+async fn sponsored_pool(fork: &Fork) -> Result<Pool, Box<dyn std::error::Error>> {
+    let deployed = fork.tornado_pool(10_u128.pow(17)).with_paymaster().await?;
+    Ok(Pool::new(
+        fork.chain_id(),
+        deployed.address,
+        Asset::ETH,
+        deployed.denomination_wei,
+        0,
+        deployed.paymaster,
+    ))
 }
 
 #[tokio::test]
 #[ignore = "requires alto on PATH and slow proof generation; run in release mode"]
 async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_execution()
 -> Result<(), Box<dyn std::error::Error>> {
-    let anvil = Anvil::new().try_spawn()?;
-    let provider = ProviderBuilder::new()
-        .wallet(anvil.wallet().ok_or("no Anvil wallet")?)
-        .connect_http(anvil.endpoint_url())
-        .erased();
-    let chain_id = provider.get_chain_id().await?;
-    let entrypoint = deploy_entry_point(&provider).await?;
-    deploy_simple_account(&provider).await?;
-    let pool = sponsored_pool(&provider, entrypoint).await?;
+    let fork = Fork::spawn().await?;
+    let provider = fork.provider();
+    let chain_id = fork.chain_id();
+    let pool = sponsored_pool(&fork).await?;
     let endpoint: Arc<dyn NetworkEndpoint> = Arc::new(SimpleNetworkEndpoint::new(provider.clone()));
     let vault = TornadoVault::new(
         PrivateKeySigner::random(),
@@ -71,19 +54,7 @@ async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_executio
             .await?;
     }
     let notes = vault.notes().await?;
-    let _alto = AltoBuilder::new(
-        anvil.endpoint(),
-        entrypoint,
-        "0x4a3a02862ddcb260ed52d40ef03f8e3d78fa3d174b0ef333afdf1ffb4a648cd5",
-        "0xdd4b2564c83ff7de602c39ffda1146055dc1814b07c083d7971722384f1f01a6",
-    )
-    .prefund(&provider)
-    .await?
-    .spawn()
-    .await?;
-    let urls = (3000..3020)
-        .map(|port| format!("http://127.0.0.1:{port}").parse())
-        .collect::<Result<Vec<_>, _>>()?;
+    let urls = vec![fork.alto().await?.url().as_str().parse()?];
     let owner = PrivateKeySigner::random();
     let recipient = Address::repeat_byte(0x42);
     let denomination = U256::from(pool.amount_wei);
@@ -106,7 +77,7 @@ async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_executio
         forward_to: None,
         minimum_forward: None,
         chain_id,
-        bundlers: BundlerList::from_urls(chain_id, &urls)?,
+        bundlers: BundlerList::from_urls(&urls)?,
     })
     .await?
     .submit()
@@ -132,7 +103,7 @@ async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_executio
         forward_to: None,
         minimum_forward: None,
         chain_id,
-        bundlers: BundlerList::from_urls(chain_id, &urls)?,
+        bundlers: BundlerList::from_urls(&urls)?,
     })
     .await?
     .submit()
@@ -144,16 +115,17 @@ async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_executio
     assert!(remainder >= denomination - submitted.fee - value);
     assert!(remainder <= denomination - value);
     assert!(vault.notes().await?[0].spent);
-    check_forward(&provider, &vault, &pool, &urls).await?;
+    check_forward(&fork, &vault, &pool, &urls).await?;
     Ok(())
 }
 
 async fn check_forward(
-    provider: &DynProvider,
+    fork: &Fork,
     vault: &TornadoVault<PrivateKeySigner>,
     pool: &Pool,
     urls: &[crate::bundler::Url],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let provider = fork.provider();
     for call in vault.deposit(pool).await? {
         provider
             .send_transaction(
@@ -184,7 +156,7 @@ async fn check_forward(
         forward_to: Some(recipient),
         minimum_forward: Some(U256::from(pool.amount_wei / 2)),
         chain_id: pool.chain_id,
-        bundlers: BundlerList::from_urls(pool.chain_id, urls)?,
+        bundlers: BundlerList::from_urls(urls)?,
     })
     .await?
     .submit()
@@ -194,17 +166,26 @@ async fn check_forward(
         Some(provider.get_balance(recipient).await?),
         submitted.forwarded
     );
-    check_prepared_reshield(provider, vault, pool, urls).await?;
+    check_prepared_reshield(fork, vault, pool, urls).await?;
     Ok(())
 }
 
 async fn check_prepared_reshield(
-    provider: &DynProvider,
+    fork: &Fork,
     vault: &TornadoVault<PrivateKeySigner>,
     source: &Pool,
     urls: &[crate::bundler::Url],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let target = deploy_pool(provider.clone(), Some(10_u128.pow(16))).await?;
+    let provider = fork.provider();
+    let deployed = fork.tornado_pool(10_u128.pow(16)).await?;
+    let target = Pool::new(
+        fork.chain_id(),
+        deployed.address,
+        Asset::ETH,
+        deployed.denomination_wei,
+        0,
+        None,
+    );
     // Prepare the deposit while the eventual fresh sender has no funds yet.
     let prepared = vault
         .prepare_deposits(std::slice::from_ref(&target))
@@ -241,7 +222,7 @@ async fn check_prepared_reshield(
         forward_to: None,
         minimum_forward: None,
         chain_id: source.chain_id,
-        bundlers: BundlerList::from_urls(source.chain_id, urls)?,
+        bundlers: BundlerList::from_urls(urls)?,
     })
     .await?
     .submit()
