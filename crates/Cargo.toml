@@ -51,6 +51,7 @@ hkdf = "0.12"
 sha2 = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 rand = "0.10"
+kohaku-stealth = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "432884fdb6c67ed647e7ad17bfec4792d43c3052" }
 kohaku-tornadocash = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "432884fdb6c67ed647e7ad17bfec4792d43c3052" }
 kohaku-tornadocash-circuit = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "432884fdb6c67ed647e7ad17bfec4792d43c3052" }
 kohaku-tornadocash-keychain = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "432884fdb6c67ed647e7ad17bfec4792d43c3052" }

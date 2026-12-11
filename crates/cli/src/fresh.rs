@@ -1,13 +1,14 @@
 use std::fmt;
 
 use clap::Args;
+use edw_core::recipient::encode_meta_address_scheme_3;
 use serde::Serialize;
 
 use crate::{
     GlobalArgs,
     profile::ProfileArg,
     report::Report,
-    spend::{connect_signer, mnemonic},
+    spend::{connect_signer, ensure_phrase, mnemonic},
 };
 
 #[derive(Args, Debug)]
@@ -15,6 +16,9 @@ pub struct ReceiveArgs {
     /// Print the next address without storing it.
     #[arg(long)]
     peek: bool,
+    /// Print the profile's scheme 3 stealth meta-address.
+    #[arg(long)]
+    stealth: bool,
     #[command(flatten)]
     profile: ProfileArg,
 }
@@ -25,6 +29,11 @@ struct FreshReport {
     path: String,
     address: String,
     stored: bool,
+}
+
+#[derive(Serialize)]
+struct StealthReceiveReport {
+    meta_address: String,
 }
 
 impl Report for FreshReport {
@@ -43,10 +52,35 @@ impl fmt::Display for FreshReport {
     }
 }
 
+impl Report for StealthReceiveReport {
+    const KIND: &'static str = "edw/receive-stealth";
+    const VERSION: u32 = 1;
+}
+
+impl fmt::Display for StealthReceiveReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.meta_address)
+    }
+}
+
 pub async fn run(global: &GlobalArgs, args: &ReceiveArgs) -> Result<(), anyhow::Error> {
     let instance = global.open().await?;
     let input = global.input();
     let profile = args.profile.resolve(&instance, input).await?;
+    if args.stealth {
+        ensure_phrase(
+            &instance,
+            &profile,
+            "and stealth keys come from a recovery phrase",
+        )
+        .await?;
+        let phrase = mnemonic(&instance, &profile).await?;
+        let meta_address = phrase.stealth_meta_address_scheme_3(profile.profile_index)?;
+        return StealthReceiveReport {
+            meta_address: encode_meta_address_scheme_3(&meta_address),
+        }
+        .emit(global.mode());
+    }
     let endpoint = instance.rpc().await?;
     let fresh = if let Some(external) = instance.external_signer(&profile).await? {
         let device = &connect_signer(&external, 0, profile.profile_index).await?;
