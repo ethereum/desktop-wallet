@@ -19,11 +19,9 @@ pub fn delegate_for(signer: &dyn Signer) -> Address {
     }
 }
 
-/// The implementation an account signed by `signer` uses, given its `current` delegation.
-///
-/// Keeps a delegation to either `Simple7702Account` deployment, since both run the same code.
+/// The implementation for `signer`'s account, keeping a `current` delegation to either deployment.
 #[must_use]
-pub fn implementation(signer: &dyn Signer, current: Option<Address>) -> Address {
+pub fn implementation(current: Option<Address>, signer: &dyn Signer) -> Address {
     match current {
         Some(delegate) if is_simple_7702(delegate) => delegate,
         _ => delegate_for(signer),
@@ -59,7 +57,7 @@ pub async fn sign(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use alloy_eips::eip7702::Authorization;
-    use alloy_primitives::{Bytes, U256};
+    use alloy_primitives::U256;
     use alloy_signer::k256::ecdsa::SigningKey;
     use kohaku_userop_kit::{ENTRY_POINT_08, UserOperation};
 
@@ -75,8 +73,6 @@ mod tests {
     fn operation(sender: Address) -> SignableUserOperation {
         let user_op = UserOperation {
             sender,
-            nonce: U256::from(5),
-            call_data: Bytes::from_static(&[1, 2, 3]),
             authorization: Eip7702Auth::Unsigned(Authorization {
                 chain_id: U256::from(CHAIN_ID),
                 address: LEDGER_7702_DELEGATE,

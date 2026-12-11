@@ -145,13 +145,23 @@ impl Syncer for EmptySyncer {
 
 #[async_trait::async_trait]
 impl Syncer for DepositSyncer {
-    async fn sync_range(&self, pool: &Pool, from: u64, to: u64) -> Result<Snapshot, SyncerError> {
-        let deposit = SyncEvent::Deposit(DepositEvent {
-            commitment: self.commitment,
-            leaf_index: 7,
-            block_number: from,
-        });
-        Ok(Snapshot::new(pool.clone(), from..to, vec![deposit]).expect("event in range"))
+    async fn sync_range(
+        &self,
+        pools: &[Pool],
+        from: u64,
+        to: u64,
+    ) -> Result<Vec<Snapshot>, SyncerError> {
+        Ok(pools
+            .iter()
+            .map(|pool| {
+                let deposit = SyncEvent::Deposit(DepositEvent {
+                    commitment: self.commitment,
+                    leaf_index: 7,
+                    block_number: from,
+                });
+                Snapshot::new(pool.clone(), from..to, vec![deposit]).expect("event in range")
+            })
+            .collect())
     }
 }
 

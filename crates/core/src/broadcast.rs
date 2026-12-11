@@ -310,7 +310,7 @@ pub async fn submit_user_operation(
     let chain_id = endpoint.network_id().await?;
     let owner = signer.address();
     let current = endpoint.delegation_of(owner).await?;
-    let implementation = user_operation::implementation(signer, current);
+    let implementation = user_operation::implementation(current, signer);
     let account = Simple7702Account::new(provider, owner, implementation, chain_id).redelegate();
     let user_calls = calls
         .iter()
