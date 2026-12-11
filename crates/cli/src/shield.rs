@@ -3,7 +3,7 @@ use std::fmt;
 use alloy_primitives::{Address, U256};
 use clap::Args;
 use edw_core::{
-    broadcast::submit_user_operation,
+    broadcast::{BroadcastError, submit_user_operation},
     bundler::Url,
     call::Call,
     instance::Instance,
@@ -178,7 +178,7 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
             .transpose()?
             .unwrap_or(0),
     };
-    let payer = keys.account(profile.profile_index, from).await?;
+    let payer = keys.account(from, profile.profile_index).await?;
     let notes: Vec<String> = pools
         .iter()
         .map(|pool| {
@@ -203,11 +203,10 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
     check_balances(endpoint.as_ref(), &payer, &asset, amount).await?;
     vault.store().sync(&pools).await?;
     keys.confirm_on_device(&device_requests(pools.len(), batched, payer.address));
-    let calls: Vec<Call> = vault
-        .prepare_deposits(&pools)
-        .await?
-        .into_iter()
-        .flat_map(|deposit| deposit.calls)
+    let deposits = vault.prepare_deposits(&pools).await?;
+    let calls: Vec<Call> = deposits
+        .iter()
+        .flat_map(|deposit| deposit.calls.iter().cloned())
         .collect();
     let bundler_urls = if calls.len() > 1 {
         instance.bundler_urls().await?
@@ -215,7 +214,14 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
         Vec::new()
     };
     let (transactions, user_operation, bundler) =
-        broadcast(endpoint.as_ref(), &payer, &notes, &calls, &bundler_urls).await?;
+        match broadcast(endpoint.as_ref(), &payer, &notes, &calls, &bundler_urls).await {
+            Ok(sent) => sent,
+            Err(error) if is_rejected(&error) => {
+                vault.release_unsent(&deposits).await?;
+                anyhow::bail!("rejected on the hardware wallet; nothing was broadcast")
+            }
+            Err(error) => return Err(error),
+        };
     ShieldReport {
         from: payer.address.to_string(),
         notes,
@@ -229,7 +235,9 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
 /// The device requests a shield of `notes` makes, from `payer`.
 fn device_requests(notes: usize, batched: bool, payer: Address) -> String {
     let send = if batched {
-        format!("the EIP-7702 delegation if {payer} has none, then the user operation")
+        format!(
+            "the EIP-7702 delegation if {payer} is not delegated to a Simple7702Account, then the user operation"
+        )
     } else {
         "the deposit transaction".to_string()
     };
@@ -497,6 +505,7 @@ async fn broadcast(
                     submitted.bundler,
                 ))
             }
+            Err(error) if error.is_rejected() => Err(error.into()),
             Err(error) => {
                 anyhow::bail!("{error}. Recorded locally, not sent: {}", notes.join(", "))
             }
@@ -510,6 +519,7 @@ async fn broadcast(
                 eprintln!("Sent {label} ({}/{}): {hash}", index + 1, notes.len());
                 transactions.push(hash);
             }
+            Err(error) if transactions.is_empty() && is_rejected(&error) => return Err(error),
             Err(error) => {
                 let landed = if transactions.is_empty() {
                     "none".to_string()
@@ -522,6 +532,12 @@ async fn broadcast(
         }
     }
     Ok((transactions, None, None))
+}
+
+fn is_rejected(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<BroadcastError>()
+        .is_some_and(BroadcastError::is_rejected)
 }
 
 #[cfg(test)]

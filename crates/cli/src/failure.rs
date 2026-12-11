@@ -96,12 +96,12 @@ fn classify(cause: &(dyn Error + 'static)) -> Option<Class> {
     .then_some(Class::Locked)
 }
 
-/// `error` and its causes joined by ": ", skipping a cause the message already ends with.
+/// `error` and its causes joined by ": ", skipping a cause that is already the last part.
 pub fn describe(error: &anyhow::Error) -> String {
     let mut message = String::new();
     for cause in error.chain() {
         let text = cause.to_string();
-        if message.ends_with(&text) {
+        if message == text || message.ends_with(&format!(": {text}")) {
             continue;
         }
         if !message.is_empty() {
@@ -134,6 +134,13 @@ mod tests {
         let error = anyhow::Error::from(Wrapper(Refused));
 
         assert_eq!(describe(&error), "signer error: the device refused");
+    }
+
+    #[test]
+    fn a_cause_that_only_ends_the_message_text_is_kept() {
+        let error = anyhow::anyhow!("db").context("failed to open db");
+
+        assert_eq!(describe(&error), "failed to open db: db");
     }
 
     #[test]

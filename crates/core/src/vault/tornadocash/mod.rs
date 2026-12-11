@@ -510,6 +510,17 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
         })
     }
 
+    /// Forgets `deposits` that were never sent and rewinds the nonce counter to the first of them.
+    ///
+    /// Pass every deposit of the latest [`Self::prepare_deposits`] call, before preparing more.
+    pub async fn release_unsent(
+        &self,
+        deposits: &[PreparedDeposit],
+    ) -> Result<(), TornadoVaultError> {
+        let _guard = self.store.operation_lock().await?;
+        self.release(deposits).await
+    }
+
     /// Forgets the pending `deposits` and rewinds the nonce counter to the first of them.
     async fn release(&self, deposits: &[PreparedDeposit]) -> Result<(), TornadoVaultError> {
         for deposit in deposits {

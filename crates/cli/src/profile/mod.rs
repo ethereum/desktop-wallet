@@ -460,7 +460,13 @@ impl ImportArgs {
             added,
         } = match imported {
             Ok(imported) => imported,
-            Err(error) => return Err(rescan_hint(error, &instance.profiles().await?, self.index)),
+            Err(error) => {
+                return Err(stored_seed_hint(
+                    error,
+                    &instance.profiles().await?,
+                    self.index,
+                ));
+            }
         };
         let addresses = added
             .iter()
@@ -901,18 +907,18 @@ async fn scan_on(
     }
 }
 
-/// Points the re-import of a stored seed at `profile rescan` on the profile holding it, preferring
-/// the one at `profile_index`.
-fn rescan_hint(
+/// Points the re-import of a stored seed at the `edw` command that reaches it at `profile_index`.
+fn stored_seed_hint(
     error: anyhow::Error,
     profiles: &[ProfileRecord],
     profile_index: u32,
 ) -> anyhow::Error {
-    let Some(InstanceError::Mnemonic(
-        MnemonicError::DuplicatePhrase { index }
-        | MnemonicError::DuplicateSigner { index }
-        | MnemonicError::DuplicateSeed { index },
-    )) = error.downcast_ref::<InstanceError>()
+    let Some(InstanceError::Mnemonic(stored)) = error.downcast_ref::<InstanceError>() else {
+        return error;
+    };
+    let (MnemonicError::DuplicatePhrase { index }
+    | MnemonicError::DuplicateSigner { index }
+    | MnemonicError::DuplicateSeed { index }) = stored
     else {
         return error;
     };
@@ -924,18 +930,31 @@ fn rescan_hint(
     let Some(profile) = holding.first() else {
         return error;
     };
-    let selector = Some(selector_of(profile, profiles))
+    let selector = shell_selector(profile, profiles);
+    if profile.profile_index == profile_index {
+        anyhow::anyhow!(
+            "{}; it is profile `{}`, so to scan it again, run `edw profile rescan -p {selector}`",
+            failure::describe(&error),
+            profile.display_name()
+        )
+    } else if matches!(stored, MnemonicError::DuplicatePhrase { .. }) {
+        anyhow::anyhow!(
+            "{}; to add profile index {profile_index} on it, run `edw profile new --phrase-of {selector} --index {profile_index}`",
+            failure::describe(&error),
+        )
+    } else {
+        error
+    }
+}
+
+fn shell_selector(profile: &ProfileRecord, profiles: &[ProfileRecord]) -> String {
+    Some(selector_of(profile, profiles))
         .filter(|selector| {
             selector
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
         })
-        .unwrap_or_else(|| key_of(profile));
-    anyhow::anyhow!(
-        "{}; it is profile `{}`, so to scan it again, run `edw profile rescan -p {selector}`",
-        failure::describe(&error),
-        profile.display_name()
-    )
+        .unwrap_or_else(|| key_of(profile))
 }
 
 /// `explicit` when given, else a name typed at an interactive terminal. Validation is the
@@ -1041,7 +1060,7 @@ mod tests {
         ];
         let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
 
-        let error = rescan_hint(stored.into(), &profiles, 2);
+        let error = stored_seed_hint(stored.into(), &profiles, 2);
 
         assert!(
             error
@@ -1051,11 +1070,35 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_phrase_without_the_index_points_at_new_profile() {
+        let profiles = [ProfileRecord::new(0, 0, Some("phrase".to_string()))];
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicatePhrase { index: 0 });
+
+        let error = stored_seed_hint(stored.into(), &profiles, 3);
+
+        assert!(
+            error
+                .to_string()
+                .ends_with("run `edw profile new --phrase-of phrase --index 3`")
+        );
+    }
+
+    #[test]
+    fn a_stored_signer_without_the_index_gets_no_command() {
+        let profiles = [ProfileRecord::new(1, 0, Some("ledger".to_string()))];
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
+
+        let error = stored_seed_hint(stored.into(), &profiles, 3);
+
+        assert_eq!(error.to_string(), "this signer is already stored");
+    }
+
+    #[test]
     fn a_profile_name_unsafe_in_a_shell_is_given_by_key() {
         let profiles = [ProfileRecord::new(1, 0, Some("my ledger".to_string()))];
         let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
 
-        let error = rescan_hint(stored.into(), &profiles, 0);
+        let error = stored_seed_hint(stored.into(), &profiles, 0);
 
         assert!(
             error

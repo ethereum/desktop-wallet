@@ -1,3 +1,4 @@
+use alloy_dyn_abi::TypedData;
 use alloy_primitives::{Address, B256, ChainId, Signature};
 use alloy_signer::Signer as AlloySigner;
 use alloy_signer_local::PrivateKeySigner;
@@ -28,6 +29,16 @@ impl AlloySigner for NoteSigner {
         match self {
             Self::Phrase(signer) => signer.sign_typed_data(payload, domain).await,
             Self::Ledger(signer) => signer.sign_typed_data(payload, domain).await,
+        }
+    }
+
+    async fn sign_dynamic_typed_data(
+        &self,
+        payload: &TypedData,
+    ) -> alloy_signer::Result<Signature> {
+        match self {
+            Self::Phrase(signer) => signer.sign_dynamic_typed_data(payload).await,
+            Self::Ledger(signer) => signer.sign_dynamic_typed_data(payload).await,
         }
     }
 

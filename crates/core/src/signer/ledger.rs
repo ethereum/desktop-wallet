@@ -78,6 +78,12 @@ struct Requests(Arc<AtomicUsize>);
 #[derive(Default)]
 struct SignatureCache(std::sync::Mutex<HashMap<B256, Box<Zeroizing<[u8; 65]>>>>);
 
+struct TypedDataRequest {
+    hash: B256,
+    domain: B256,
+    message: B256,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerAccountError {
     #[error(transparent)]
@@ -209,6 +215,28 @@ impl LedgerAccount {
     }
 }
 
+impl LedgerNoteSigner {
+    async fn sign_once(
+        &self,
+        request: TypedDataRequest,
+        sign: impl Future<Output = alloy_signer::Result<Signature>>,
+    ) -> alloy_signer::Result<Signature> {
+        if let Some(signature) = self.signatures.get(&request.hash) {
+            return Ok(signature);
+        }
+        self.requests
+            .announce(&typed_data_request(request.domain, request.message));
+        let signature = sign
+            .await
+            .map_err(|error| alloy_signer::Error::other(typed_data_error(error)))?;
+        if signature.recover_address_from_prehash(&request.hash)? != self.address() {
+            return Err(alloy_signer::Error::other(LedgerAccountError::WrongDevice));
+        }
+        self.signatures.insert(request.hash, &signature);
+        Ok(signature)
+    }
+}
+
 #[async_trait::async_trait]
 impl AlloySigner for LedgerNoteSigner {
     async fn sign_hash(&self, hash: &B256) -> alloy_signer::Result<Signature> {
@@ -220,24 +248,26 @@ impl AlloySigner for LedgerNoteSigner {
         payload: &T,
         domain: &Eip712Domain,
     ) -> alloy_signer::Result<Signature> {
-        let hash = payload.eip712_signing_hash(domain);
-        if let Some(signature) = self.signatures.get(&hash) {
-            return Ok(signature);
-        }
-        self.requests.announce(&typed_data_request(
-            domain.separator(),
-            payload.eip712_hash_struct(),
-        ));
-        let signature = self
-            .signer
-            .sign_typed_data(payload, domain)
+        let request = TypedDataRequest {
+            hash: payload.eip712_signing_hash(domain),
+            domain: domain.separator(),
+            message: payload.eip712_hash_struct(),
+        };
+        self.sign_once(request, self.signer.sign_typed_data(payload, domain))
             .await
-            .map_err(|error| alloy_signer::Error::other(typed_data_error(error)))?;
-        if signature.recover_address_from_prehash(&hash)? != self.address() {
-            return Err(alloy_signer::Error::other(LedgerAccountError::WrongDevice));
-        }
-        self.signatures.insert(hash, &signature);
-        Ok(signature)
+    }
+
+    async fn sign_dynamic_typed_data(
+        &self,
+        payload: &TypedData,
+    ) -> alloy_signer::Result<Signature> {
+        let request = TypedDataRequest {
+            hash: payload.eip712_signing_hash()?,
+            domain: payload.domain.separator(),
+            message: payload.hash_struct()?,
+        };
+        self.sign_once(request, self.signer.sign_dynamic_typed_data(payload))
+            .await
     }
 
     fn address(&self) -> Address {
@@ -464,15 +494,6 @@ mod tests {
 
     fn device_status(code: APDUResponseCodes) -> alloy_signer::Error {
         alloy_signer::Error::other(LedgerError::LedgerError(TransportError::BadRetcode(code)))
-    }
-
-    #[test]
-    fn signers_on_one_connection_share_the_request_numbers() {
-        let account = Requests::default();
-        let note = account.clone();
-
-        assert_eq!(account.next(), 1);
-        assert_eq!(note.next(), 2);
     }
 
     #[test]

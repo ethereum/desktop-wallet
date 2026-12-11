@@ -168,7 +168,7 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
     let bundler_urls = instance.bundler_urls().await?;
     let bundler = first_bundler(&bundler_urls)?;
     let owner = keys
-        .account(profile.profile_index, fresh.index)
+        .account(fresh.index, profile.profile_index)
         .await?
         .signer;
     let withdrawal = ShieldedWithdrawal {

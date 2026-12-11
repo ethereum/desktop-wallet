@@ -137,7 +137,7 @@ impl Keys {
         }
     }
 
-    pub async fn account(&self, profile_index: u32, index: u32) -> Result<Account, anyhow::Error> {
+    pub async fn account(&self, index: u32, profile_index: u32) -> Result<Account, anyhow::Error> {
         match self {
             Self::Phrase(phrase) => account_at(phrase, profile_index, index),
             Self::Device(device) => {

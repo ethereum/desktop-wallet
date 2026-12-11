@@ -537,7 +537,7 @@ async fn from_tornado(plan: &Plan<'_>) -> Result<(), anyhow::Error> {
         .fresh_address(plan.instance, plan.profile, plan.endpoint.as_ref())
         .await?;
     let owner = keys
-        .account(plan.profile.profile_index, fresh.index)
+        .account(fresh.index, plan.profile.profile_index)
         .await?
         .signer;
     let bundler_urls = plan.instance.bundler_urls().await?;
