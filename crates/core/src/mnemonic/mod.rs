@@ -4,6 +4,7 @@ use alloy_primitives::Address;
 use alloy_signer::k256::ecdsa::SigningKey;
 use alloy_signer_local::PrivateKeySigner;
 use bip32::{DerivationPath, XPrv};
+use kohaku_stealth::scheme3::{Account, MetaAddress, StealthSchemeError};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -56,6 +57,8 @@ pub enum MnemonicError {
     ExternalSignerDatabase(#[from] crate::external_signer::db::ExternalSignerDatabaseError),
     #[error("network error: {0}")]
     Network(#[from] crate::network::endpoint::NetworkEndpointError),
+    #[error("stealth scheme error: {0}")]
+    StealthScheme(#[from] StealthSchemeError),
 }
 
 impl Mnemonic {
@@ -149,6 +152,31 @@ impl Mnemonic {
         ))
     }
 
+    /// Stealth scheme 3 secret at `m/44'/60'/<profileIndex>'/5564'/3'/0`.
+    ///
+    /// `profile_index` defaults to `0` when omitted (`None`).
+    pub fn stealth_secret_scheme_3(
+        &self,
+        profile_index: impl Into<Option<u32>>,
+    ) -> Result<Zeroizing<[u8; 32]>, MnemonicError> {
+        let profile_index = profile_index.into().unwrap_or(0);
+        let key = self.derive(&format!(
+            "m/44'/{coin}'/{profile_index}'/5564'/3'/0",
+            coin = 60
+        ))?;
+        Ok(Zeroizing::new(key.to_bytes().into()))
+    }
+
+    /// Stealth scheme 3 meta address from the secret at `m/44'/60'/<profileIndex>'/5564'/3'/0`.
+    pub fn stealth_meta_address_scheme_3(
+        &self,
+        profile_index: u32,
+    ) -> Result<MetaAddress, MnemonicError> {
+        let secret = self.stealth_secret_scheme_3(profile_index)?;
+        let account = Account::from_secret(&secret)?;
+        Ok(account.meta_address().clone())
+    }
+
     fn derive(&self, path: &str) -> Result<SigningKey, MnemonicError> {
         let seed = self.inner.to_seed("");
         let path = DerivationPath::from_str(path).map_err(MnemonicError::Path)?;
@@ -181,9 +209,13 @@ impl fmt::Debug for MnemonicRecord {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use alloy_primitives::hex;
+    use kohaku_stealth::scheme3::{SchemeId3, StealthScheme};
+
     use super::*;
 
     const FIXTURE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const FIRST_INDEX_OUTSIDE_BIP32_RANGE: u32 = 1 << 31;
 
     fn fixture() -> Mnemonic {
         Mnemonic::parse(FIXTURE).unwrap()
@@ -263,6 +295,73 @@ mod tests {
         .unwrap();
         assert_eq!(key_bytes(&fixture().keychain_key(0).unwrap()), expected);
         assert_ne!(key_bytes(&fixture().keychain_key(1).unwrap()), expected);
+    }
+
+    #[test]
+    fn stealth_secret_scheme_3_matches_cast_derivation() {
+        // cast wallet private-key "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about" "m/44'/60'/0'/5564'/3'/0"
+        let expected_secret = hex::decode_to_array::<_, 32>(
+            "a6826596b7a7f79bf351bd05e80a380334fc271e2db273ea33797435bc6d4035",
+        )
+        .unwrap();
+
+        let secret = fixture().stealth_secret_scheme_3(0).unwrap();
+
+        assert_eq!(*secret, expected_secret);
+    }
+
+    #[test]
+    fn stealth_secret_scheme_3_defaults_to_profile_0() {
+        let mnemonic = fixture();
+
+        let default_secret = mnemonic.stealth_secret_scheme_3(None).unwrap();
+        let profile_0_secret = mnemonic.stealth_secret_scheme_3(0).unwrap();
+
+        assert_eq!(*default_secret, *profile_0_secret);
+    }
+
+    #[test]
+    fn stealth_secret_scheme_3_differs_between_profiles() {
+        let mnemonic = fixture();
+
+        let profile_0_secret = mnemonic.stealth_secret_scheme_3(0).unwrap();
+        let profile_1_secret = mnemonic.stealth_secret_scheme_3(1).unwrap();
+
+        assert_ne!(*profile_0_secret, *profile_1_secret);
+    }
+
+    #[test]
+    fn stealth_secret_scheme_3_returns_error_for_index_outside_bip32_range() {
+        let mnemonic = fixture();
+
+        let stealth_secret_result =
+            mnemonic.stealth_secret_scheme_3(FIRST_INDEX_OUTSIDE_BIP32_RANGE);
+
+        assert!(matches!(stealth_secret_result, Err(MnemonicError::Path(_))));
+    }
+
+    #[test]
+    fn stealth_meta_address_scheme_3_comes_from_the_profile_secret() {
+        let mnemonic = fixture();
+        let profile_1_secret = mnemonic.stealth_secret_scheme_3(1).unwrap();
+        let expected_account = Account::from_secret(&profile_1_secret).unwrap();
+
+        let meta_address = mnemonic.stealth_meta_address_scheme_3(1).unwrap();
+
+        assert_eq!(
+            SchemeId3::meta_to_bytes(&meta_address),
+            SchemeId3::meta_to_bytes(expected_account.meta_address())
+        );
+    }
+
+    #[test]
+    fn stealth_meta_address_scheme_3_returns_error_for_index_outside_bip32_range() {
+        let mnemonic = fixture();
+
+        let meta_address_result =
+            mnemonic.stealth_meta_address_scheme_3(FIRST_INDEX_OUTSIDE_BIP32_RANGE);
+
+        assert!(matches!(meta_address_result, Err(MnemonicError::Path(_))));
     }
 
     #[tokio::test]
