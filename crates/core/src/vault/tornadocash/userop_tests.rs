@@ -13,6 +13,7 @@ use crate::{
     call::Call,
     database::memory::MemoryDatabase,
     network::{NetworkEndpoint, SimpleNetworkEndpoint},
+    signer::simple::SimpleSigner,
 };
 
 async fn sponsored_pool(fork: &Fork) -> Result<Pool, Box<dyn std::error::Error>> {
@@ -53,7 +54,7 @@ async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_executio
             .watch()
             .await?;
     }
-    let notes = vault.notes().await?;
+    let notes = vault.store().notes().await?;
     let urls = vec![fork.alto().await?.url().as_str().parse()?];
     let owner = PrivateKeySigner::random();
     let recipient = Address::repeat_byte(0x42);
@@ -70,7 +71,7 @@ async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_executio
     let rejected = quote_paymaster_withdrawal(PaymasterWithdrawalRequest {
         vault: &vault,
         provider: provider.clone(),
-        owner: owner.clone(),
+        owner: Arc::new(SimpleSigner::from_key(owner.credential().clone())),
         asset: &Asset::ETH,
         tail_calls: &trapped,
         notes: &notes,
@@ -89,14 +90,14 @@ async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_executio
         error.to_string().contains("bundler") || error.to_string().contains("gas"),
         "{error}"
     );
-    assert!(!vault.notes().await?[0].spent);
+    assert!(!vault.store().notes().await?[0].spent);
     // A successful tail consumes most of the withdrawn ETH.
     let value = denomination * U256::from(95) / U256::from(100);
     let calls = [Call::new(recipient, Bytes::new(), value)];
     let submitted = quote_paymaster_withdrawal(PaymasterWithdrawalRequest {
         vault: &vault,
         provider: provider.clone(),
-        owner: owner.clone(),
+        owner: Arc::new(SimpleSigner::from_key(owner.credential().clone())),
         asset: &Asset::ETH,
         tail_calls: &calls,
         notes: &notes,
@@ -114,7 +115,7 @@ async fn userop_tail_spends_unshielded_funds_and_rejects_unfunded_final_executio
     // The paymaster may refund the unused portion of the maximum fee during postOp.
     assert!(remainder >= denomination - submitted.fee - value);
     assert!(remainder <= denomination - value);
-    assert!(vault.notes().await?[0].spent);
+    assert!(vault.store().notes().await?[0].spent);
     check_forward(&fork, &vault, &pool, &urls).await?;
     Ok(())
 }
@@ -139,6 +140,7 @@ async fn check_forward(
             .await?;
     }
     let notes = vault
+        .store()
         .notes()
         .await?
         .into_iter()
@@ -149,7 +151,7 @@ async fn check_forward(
     let submitted = quote_paymaster_withdrawal(PaymasterWithdrawalRequest {
         vault,
         provider: provider.clone(),
-        owner: owner.clone(),
+        owner: Arc::new(SimpleSigner::from_key(owner.credential().clone())),
         asset: &Asset::ETH,
         tail_calls: &[],
         notes: &notes,
@@ -205,6 +207,7 @@ async fn check_prepared_reshield(
             .await?;
     }
     let notes: Vec<_> = vault
+        .store()
         .notes()
         .await?
         .into_iter()
@@ -215,7 +218,7 @@ async fn check_prepared_reshield(
     let submitted = quote_paymaster_withdrawal(PaymasterWithdrawalRequest {
         vault,
         provider: provider.clone(),
-        owner: owner.clone(),
+        owner: Arc::new(SimpleSigner::from_key(owner.credential().clone())),
         asset: &Asset::ETH,
         tail_calls: &calls,
         notes: &notes,
@@ -228,7 +231,7 @@ async fn check_prepared_reshield(
     .submit()
     .await?;
     submitted.wait().await?;
-    let held = vault.notes().await?;
+    let held = vault.store().notes().await?;
     let reshielded = held
         .iter()
         .find(|note| note.pool == target && note.nonce == nonce)

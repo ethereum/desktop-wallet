@@ -1,14 +1,14 @@
 use std::fmt;
 
 use alloy_primitives::{Address, U256};
-use alloy_signer_local::PrivateKeySigner;
 use clap::Args;
 use edw_core::{
-    broadcast::submit_user_operation,
+    broadcast::{BroadcastError, submit_user_operation},
     bundler::Url,
     call::Call,
     instance::Instance,
     network::NetworkEndpoint,
+    signer::note::NoteSigner,
     vault::tornadocash::{
         Asset, Pool, TornadoVault, format_amount, format_eth, parse_amount, token_address,
         token_balance,
@@ -23,8 +23,8 @@ use crate::{
     profile::ProfileArg,
     report::Report,
     spend::{
-        Account, AmountArgs, Consent, NO_EXTERNAL_TORNADO, account_at, confirm, declined,
-        ensure_phrase, mnemonic, open_vault, send_one, tornado_asset,
+        Account, AmountArgs, Consent, Keys, confirm, declined, note_requests, open_vault, send_one,
+        tornado_asset,
     },
 };
 
@@ -141,16 +141,17 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
     }
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, input).await?;
-    ensure_phrase(&instance, &profile, NO_EXTERNAL_TORNADO).await?;
     let endpoint = instance.rpc().await?;
     let chain_id = endpoint.network_id().await?;
     let asset = tornado_asset(args.asset.as_deref(), chain_id, input)?;
     let symbol = asset.symbol().to_uppercase();
-    let phrase = mnemonic(&instance, &profile).await?;
-    let vault = open_vault(&instance, &profile, &phrase, endpoint.clone()).await?;
+    let keys = Keys::open(&instance, &profile).await?;
+    let vault = open_vault(&instance, &profile, &keys, endpoint.clone()).await?;
     let (pools, amount) =
         plan_pools(args, input, &asset, chain_id, &instance, &profile, &vault).await?;
     if args.prepare {
+        vault.store().sync(&pools).await?;
+        keys.confirm_on_device(&deposit_requests(pools.len()));
         let deposits = vault.prepare_deposits(&pools).await?;
         return prepared_report(deposits)?.emit(global.mode());
     }
@@ -177,7 +178,7 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
             .transpose()?
             .unwrap_or(0),
     };
-    let payer = account_at(&phrase, profile.profile_index, from)?;
+    let payer = keys.account(from, profile.profile_index).await?;
     let notes: Vec<String> = pools
         .iter()
         .map(|pool| {
@@ -187,29 +188,40 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
             )
         })
         .collect();
+    let batched = pools.len() > 1 || edw_core::vault::tornadocash::token_address(&asset).is_some();
     let summary = confirmation(
         &format!("{} {symbol}", format_amount(amount, asset.decimals())),
         &notes,
         from,
         payer.address,
-        pools.len() > 1 || edw_core::vault::tornadocash::token_address(&asset).is_some(),
+        batched,
     );
     if !confirm(input, &args.consent, &summary)? {
         declined();
         return Ok(());
     }
     check_balances(endpoint.as_ref(), &payer, &asset, amount).await?;
-    let mut calls = Vec::new();
-    for pool in &pools {
-        calls.extend(vault.deposit(pool).await?);
-    }
+    vault.store().sync(&pools).await?;
+    keys.confirm_on_device(&device_requests(pools.len(), batched, payer.address));
+    let deposits = vault.prepare_deposits(&pools).await?;
+    let calls: Vec<Call> = deposits
+        .iter()
+        .flat_map(|deposit| deposit.calls.iter().cloned())
+        .collect();
     let bundler_urls = if calls.len() > 1 {
         instance.bundler_urls().await?
     } else {
         Vec::new()
     };
     let (transactions, user_operation, bundler) =
-        broadcast(endpoint.as_ref(), &payer, &notes, &calls, &bundler_urls).await?;
+        match broadcast(endpoint.as_ref(), &payer, &notes, &calls, &bundler_urls).await {
+            Ok(sent) => sent,
+            Err(error) if is_rejected(&error) => {
+                vault.release_unsent(&deposits).await?;
+                anyhow::bail!("rejected on the hardware wallet; nothing was broadcast")
+            }
+            Err(error) => return Err(error),
+        };
     ShieldReport {
         from: payer.address.to_string(),
         notes,
@@ -220,6 +232,26 @@ pub async fn run(global: &GlobalArgs, args: &ShieldArgs) -> Result<(), anyhow::E
     .emit(global.mode())
 }
 
+/// The device requests a shield of `notes` makes, from `payer`.
+fn device_requests(notes: usize, batched: bool, payer: Address) -> String {
+    let send = if batched {
+        format!(
+            "the EIP-7702 delegation if {payer} is not delegated to a Simple7702Account, then the user operation"
+        )
+    } else {
+        "the deposit transaction".to_string()
+    };
+    format!("{}, then {send}", deposit_requests(notes))
+}
+
+/// The note requests a shield of `notes` makes.
+fn deposit_requests(notes: usize) -> String {
+    format!(
+        "{}, plus 1 for each note already on chain",
+        note_requests(notes)
+    )
+}
+
 async fn plan_pools(
     args: &ShieldArgs,
     input: Input,
@@ -227,7 +259,7 @@ async fn plan_pools(
     chain_id: u64,
     instance: &Instance,
     profile: &edw_core::profile::ProfileRecord,
-    vault: &TornadoVault<PrivateKeySigner>,
+    vault: &TornadoVault<NoteSigner>,
 ) -> Result<(Vec<Pool>, U256), anyhow::Error> {
     let denominations = args
         .denominations
@@ -245,10 +277,12 @@ async fn plan_pools(
     };
     let pools = if let Some(denominations) = &denominations {
         vault
+            .store()
             .deposit_pools_for_asset_denominations(denominations, asset)
             .await?
     } else {
         vault
+            .store()
             .deposit_pools_for_asset(
                 requested.ok_or_else(|| failure::usage("shield amount is required"))?,
                 asset,
@@ -456,7 +490,9 @@ async fn broadcast(
         anyhow::bail!("shield produced no calls");
     }
     if calls.len() > 1 {
-        return match submit_user_operation(endpoint, &payer.key, calls, bundler_urls).await {
+        return match submit_user_operation(endpoint, payer.signer.as_ref(), calls, bundler_urls)
+            .await
+        {
             Ok(submitted) => {
                 eprintln!(
                     "Submitted {} as one user operation {}",
@@ -469,6 +505,7 @@ async fn broadcast(
                     submitted.bundler,
                 ))
             }
+            Err(error) if error.is_rejected() => Err(error.into()),
             Err(error) => {
                 anyhow::bail!("{error}. Recorded locally, not sent: {}", notes.join(", "))
             }
@@ -482,6 +519,7 @@ async fn broadcast(
                 eprintln!("Sent {label} ({}/{}): {hash}", index + 1, notes.len());
                 transactions.push(hash);
             }
+            Err(error) if transactions.is_empty() && is_rejected(&error) => return Err(error),
             Err(error) => {
                 let landed = if transactions.is_empty() {
                     "none".to_string()
@@ -494,6 +532,12 @@ async fn broadcast(
         }
     }
     Ok((transactions, None, None))
+}
+
+fn is_rejected(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<BroadcastError>()
+        .is_some_and(BroadcastError::is_rejected)
 }
 
 #[cfg(test)]

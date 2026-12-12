@@ -46,6 +46,8 @@ pub enum MnemonicError {
     DuplicatePhrase { index: u32 },
     #[error("this signer is already stored")]
     DuplicateSigner { index: u32 },
+    #[error("this seed is already stored, as a Ledger or a recovery phrase")]
+    DuplicateSeed { index: u32 },
     #[error("keyring entry {0} is an external signer, not a recovery phrase")]
     NotAPhrase(u32),
     #[error("EOA scan exceeded {0} addresses without an unused gap")]
@@ -87,7 +89,7 @@ impl Mnemonic {
     ///
     /// This is one secp256k1 key. The vault derives every note from its signatures.
     pub fn keychain_key(&self, profile_index: u32) -> Result<SigningKey, MnemonicError> {
-        self.derive(&format!("m/29795'/1'/{profile_index}'"))
+        self.derive(&note_path(profile_index))
     }
 
     /// Standard public-address key at `m/44'/60'/<profileIndex>'/0/<address_index>`.
@@ -176,6 +178,11 @@ impl fmt::Debug for MnemonicRecord {
             .field("phrase", &"***")
             .finish()
     }
+}
+
+/// The Tornado note key path of `profile_index`, shared by phrase and hardware wallet profiles.
+pub(crate) fn note_path(profile_index: u32) -> String {
+    format!("m/29795'/1'/{profile_index}'")
 }
 
 #[cfg(test)]

@@ -1,12 +1,16 @@
 //! Reservation safety across independent vaults, failures, restarts, and CLI processes.
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use alloy_signer_local::PrivateKeySigner;
 use alloy_transport::mock::Asserter;
-use kohaku_tornadocash::{Pool, event::Snapshot};
+use kohaku_tornadocash::{
+    Field, Pool,
+    event::{DepositEvent, Snapshot, SyncEvent},
+};
+use kohaku_tornadocash_keychain::Keychain;
 use kohaku_tornadocash_syncer::{DynSyncer, Syncer, SyncerError};
 use zeroize::Zeroizing;
 
@@ -31,6 +35,16 @@ struct PausedSyncer {
 
 struct BlockingSigner {
     started: Arc<tokio::sync::Notify>,
+}
+
+/// Signs `allowed` times, then declines.
+struct DeclinesAfter {
+    inner: PrivateKeySigner,
+    allowed: AtomicUsize,
+}
+
+struct DepositSyncer {
+    commitment: Field,
 }
 
 #[async_trait::async_trait]
@@ -71,6 +85,32 @@ impl alloy_signer::Signer for BlockingSigner {
 }
 
 #[async_trait::async_trait]
+impl alloy_signer::Signer for DeclinesAfter {
+    async fn sign_hash(
+        &self,
+        hash: &alloy_primitives::B256,
+    ) -> alloy_signer::Result<alloy_primitives::Signature> {
+        if self
+            .allowed
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_err()
+        {
+            return Err(alloy_signer::Error::other("declined"));
+        }
+        self.inner.sign_hash(hash).await
+    }
+    fn address(&self) -> alloy_primitives::Address {
+        self.inner.address()
+    }
+    fn chain_id(&self) -> Option<u64> {
+        None
+    }
+    fn set_chain_id(&mut self, _chain: Option<u64>) {}
+}
+
+#[async_trait::async_trait]
 impl Database for FailNoteWrite {
     async fn get(&self, key: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>, DatabaseError> {
         self.inner.get(key).await
@@ -103,12 +143,71 @@ impl Syncer for EmptySyncer {
     }
 }
 
+#[async_trait::async_trait]
+impl Syncer for DepositSyncer {
+    async fn sync_range(
+        &self,
+        pools: &[Pool],
+        from: u64,
+        to: u64,
+    ) -> Result<Vec<Snapshot>, SyncerError> {
+        Ok(pools
+            .iter()
+            .map(|pool| {
+                let deposit = SyncEvent::Deposit(DepositEvent {
+                    commitment: self.commitment,
+                    leaf_index: 7,
+                    block_number: from,
+                });
+                Snapshot::new(pool.clone(), from..to, vec![deposit]).expect("event in range")
+            })
+            .collect())
+    }
+}
+
 fn vault(db: Arc<dyn Database>) -> TornadoVault<PrivateKeySigner> {
     TornadoVault::new(
         PrivateKeySigner::from_slice(&[1; 32]).unwrap(),
         db,
         mocked_provider(&Asserter::new()),
     )
+}
+
+fn declines_after(allowed: usize) -> DeclinesAfter {
+    DeclinesAfter {
+        inner: PrivateKeySigner::from_slice(&[1; 32]).unwrap(),
+        allowed: AtomicUsize::new(allowed),
+    }
+}
+
+/// A vault over `signer` whose `pool` has synced a deposit of the `nonce` note of key `[1; 32]`.
+/// `signer` must sign with that key.
+async fn vault_with_deposited_note<S: alloy_signer::Signer + Send + Sync>(
+    signer: S,
+    db: Arc<dyn Database>,
+    pool: &Pool,
+    nonce: u64,
+) -> TornadoVault<S> {
+    let commitment = Keychain::new(PrivateKeySigner::from_slice(&[1; 32]).unwrap())
+        .note(nonce, pool)
+        .await
+        .unwrap()
+        .note
+        .commitment();
+    let asserter = Asserter::new();
+    asserter.push_success(&alloy_primitives::U64::from(30_000_000));
+    let vault = TornadoVault::with_syncer(
+        signer,
+        db,
+        mocked_provider(&asserter),
+        DynSyncer::new(DepositSyncer { commitment }),
+    );
+    vault
+        .store()
+        .sync(std::slice::from_ref(pool))
+        .await
+        .unwrap();
+    vault
 }
 
 #[tokio::test]
@@ -148,6 +247,93 @@ async fn failed_note_persistence_burns_nonce_without_exposing_calls() {
         .unwrap();
     assert_eq!(next[0].nonce, 1);
     assert_eq!(db.next_nonce().await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_note_signature_gives_back_the_whole_preparation() {
+    let db = Arc::new(MemoryDatabase::default());
+    let declining = TornadoVault::new(
+        declines_after(1),
+        db.clone(),
+        mocked_provider(&Asserter::new()),
+    );
+    let pool = Pool::ETHEREUM_ETHER_01;
+    assert!(
+        declining
+            .prepare_deposits(&[pool.clone(), pool.clone()])
+            .await
+            .is_err()
+    );
+    assert_eq!(db.next_nonce().await.unwrap(), 0);
+    assert!(
+        declining
+            .store()
+            .pool_db(&pool)
+            .notes()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_nonce_already_deposited_is_kept_as_a_note_and_skipped() {
+    let db: Arc<dyn Database> = Arc::new(MemoryDatabase::default());
+    let pool = Pool::ETHEREUM_ETHER_01;
+    let vault = vault_with_deposited_note(
+        PrivateKeySigner::from_slice(&[1; 32]).unwrap(),
+        db,
+        &pool,
+        0,
+    )
+    .await;
+    let prepared = vault
+        .prepare_deposits(std::slice::from_ref(&pool))
+        .await
+        .unwrap();
+    assert_eq!(prepared[0].nonce, 1);
+    let notes = vault.store().pool_db(&pool).notes().await.unwrap();
+    let found = notes.iter().find(|note| note.nonce == 0).unwrap();
+    assert_eq!(found.leaf_index, Some(7));
+}
+
+#[tokio::test]
+async fn a_failed_signature_after_a_skip_keeps_the_counter_past_the_found_note() {
+    let db: Arc<dyn Database> = Arc::new(MemoryDatabase::default());
+    let pool = Pool::ETHEREUM_ETHER_01;
+    let vault = vault_with_deposited_note(declines_after(1), db.clone(), &pool, 0).await;
+    assert!(
+        vault
+            .prepare_deposits(std::slice::from_ref(&pool))
+            .await
+            .is_err()
+    );
+    assert_eq!(db.next_nonce().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_signature_gives_back_the_nonces_before_a_found_note() {
+    let db: Arc<dyn Database> = Arc::new(MemoryDatabase::default());
+    let found_in = Pool::ETHEREUM_ETHER_01;
+    let vault = vault_with_deposited_note(declines_after(2), db.clone(), &found_in, 1).await;
+    assert!(
+        vault
+            .prepare_deposits(&[Pool::ETHEREUM_ETHER_1, found_in])
+            .await
+            .is_err()
+    );
+    assert_eq!(db.next_nonce().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_pool_planned_twice_is_tracked_once() {
+    let db: Arc<dyn Database> = Arc::new(MemoryDatabase::default());
+    let pool = Pool::ETHEREUM_ETHER_01;
+    vault(db.clone())
+        .prepare_deposits(&[pool.clone(), pool.clone()])
+        .await
+        .unwrap();
+    assert_eq!(db.tracked_pools().await.unwrap(), vec![pool]);
 }
 
 #[tokio::test]
@@ -204,7 +390,7 @@ async fn recovery_preserves_pending_reservations_and_never_rewinds_nonce() {
         .await
         .unwrap();
     vault.recover(std::slice::from_ref(&pool)).await.unwrap();
-    let notes = vault.pool_db(&pool).notes().await.unwrap();
+    let notes = vault.store().pool_db(&pool).notes().await.unwrap();
     assert_eq!(notes.len(), 2);
     assert!(notes.iter().all(|note| note.leaf_index.is_none()));
     assert_eq!(db.next_nonce().await.unwrap(), 2);
@@ -324,6 +510,7 @@ async fn separate_processes_do_not_reuse_nonces_or_overwrite_pending_notes() {
     let db = Arc::new(FileDatabase::open(dir.path()).unwrap());
     assert_eq!(db.next_nonce().await.unwrap(), 32);
     let notes = vault(db)
+        .store()
         .pool_db(&Pool::ETHEREUM_ETHER_01)
         .notes()
         .await

@@ -15,24 +15,36 @@ use crate::{
 
 impl Instance {
     /// Opens Tornado with the profile's saved pool policy. Commands need no pool options.
-    pub async fn open_tornado_vault(
+    pub async fn open_tornado_vault<S: alloy_signer::Signer + Send + Sync>(
         &self,
         profile: &ProfileRecord,
-        key: alloy_signer::k256::ecdsa::SigningKey,
+        signer: S,
         endpoint: std::sync::Arc<dyn NetworkEndpoint>,
-    ) -> Result<
-        crate::vault::tornadocash::TornadoVault<alloy_signer_local::PrivateKeySigner>,
-        InstanceError,
-    > {
+    ) -> Result<crate::vault::tornadocash::TornadoVault<S>, InstanceError> {
         use crate::vault::tornadocash::TornadoVault;
         let indexer = self.indexer_config().await?;
         let vault = TornadoVault::open(
-            key,
+            signer,
             self.tornado_database(profile),
             endpoint,
             indexer.effective_url(),
         )?;
         Ok(vault.with_pool_selection(self.profile_pool_selection(profile).await?))
+    }
+
+    /// Opens the profile's Tornado notes for reading, with no signer.
+    pub async fn open_tornado_notes(
+        &self,
+        profile: &ProfileRecord,
+        endpoint: std::sync::Arc<dyn NetworkEndpoint>,
+    ) -> Result<crate::vault::tornadocash::TornadoNoteStore, InstanceError> {
+        let indexer = self.indexer_config().await?;
+        let store = crate::vault::tornadocash::TornadoNoteStore::open(
+            self.tornado_database(profile),
+            endpoint,
+            indexer.effective_url(),
+        )?;
+        Ok(store.with_pool_selection(self.profile_pool_selection(profile).await?))
     }
 
     /// The pool selection [`Self::open_tornado_vault`] gives the profile's vault.
@@ -143,8 +155,8 @@ impl Instance {
 
     /// Stores `phrase` and creates exactly one profile on it, at `profile_index`.
     ///
-    /// Checks the profile name and index first, so a profile that cannot be created stores no
-    /// phrase.
+    /// Checks the phrase, then the profile name and index, so a profile that cannot be created
+    /// stores no phrase.
     pub async fn import_profile(
         &self,
         phrase: Zeroizing<String>,
@@ -153,6 +165,7 @@ impl Instance {
     ) -> Result<(MnemonicRecord, ProfileRecord), InstanceError> {
         let keyring = self.keyring();
         let profiles = self.profile_index();
+        keyring.check_new_mnemonic(&phrase).await?;
         let candidate = ProfileRecord::new(keyring.next_index().await?, profile_index, name);
         profiles.check_can_create(&candidate).await?;
 
@@ -165,8 +178,8 @@ impl Instance {
 
     /// Stores `signer` and creates exactly one profile on it, at `profile_index`.
     ///
-    /// Checks the profile name and index first, so a profile that cannot be created stores no
-    /// signer.
+    /// Checks the signer, then the profile name and index, so a profile that cannot be created
+    /// stores no signer.
     pub async fn import_external_profile(
         &self,
         signer: ExternalSigner,
@@ -175,6 +188,7 @@ impl Instance {
     ) -> Result<(ExternalSignerRecord, ProfileRecord), InstanceError> {
         let keyring = self.keyring();
         let profiles = self.profile_index();
+        keyring.check_new_external_signer(&signer).await?;
         let candidate = ProfileRecord::new(keyring.next_index().await?, profile_index, name);
         profiles.check_can_create(&candidate).await?;
 
@@ -350,10 +364,14 @@ mod tests {
                 .keychain_key(profile.profile_index)
                 .unwrap();
             let vault = instance
-                .open_tornado_vault(&profile, key, mocked_provider(&mock))
+                .open_tornado_vault(
+                    &profile,
+                    alloy_signer_local::PrivateKeySigner::from_signing_key(key),
+                    mocked_provider(&mock),
+                )
                 .await
                 .unwrap();
-            let plan = vault.deposit_pools(amount).await;
+            let plan = vault.store().deposit_pools(amount).await;
             assert_eq!(plan.is_ok(), preference.unwrap_or(true));
         }
     }
