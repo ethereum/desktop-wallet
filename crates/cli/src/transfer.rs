@@ -30,9 +30,9 @@ use crate::{
     profile::ProfileArg,
     report::Report,
     spend::{
-        Consent, NO_EXTERNAL_TORNADO, ShieldedWithdrawal, account_at, account_by_address, confirm,
-        connect_signer, declined, ensure_paymaster, ensure_phrase, first_bundler, keep_fresh,
-        measured, mnemonic, note_eth, open_vault, parse_address, quote_shielded,
+        Consent, Keys, ShieldedWithdrawal, account_at, account_by_address, confirm, connect_signer,
+        declined, ensure_paymaster, first_bundler, keep_fresh, measured, mnemonic, note_eth,
+        open_vault, parse_address, quote_shielded, spend_requests,
     },
     unshield::{NoteLine, note_lines},
 };
@@ -57,7 +57,8 @@ pub struct TransferArgs {
     asset: Option<String>,
     #[command(flatten)]
     profile: ProfileArg,
-    /// Print the transaction and its fee estimate, then stop without signing.
+    /// Print the transaction and its fee estimate, then stop without sending. From Tornado, a
+    /// hardware wallet still signs each note the quote spends.
     #[arg(long)]
     dry_run: bool,
     #[command(flatten)]
@@ -134,7 +135,7 @@ impl Report for TransferReport {
 impl fmt::Display for TransferReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.dry_run {
-            writeln!(f, "dry run: nothing was signed or sent")?;
+            writeln!(f, "dry run: nothing was sent")?;
         }
         match self.from_index {
             Some(index) => writeln!(f, "from {index} {}", self.from)?,
@@ -245,16 +246,13 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, input).await?;
     let external = instance.external_signer(&profile).await?;
-    let from_label = if external.is_some() {
-        "From (index or address): "
-    } else {
-        "From (index, address, or tornado): "
-    };
-    let from = required(args.from.as_deref(), input, "--from", from_label)?;
+    let from = required(
+        args.from.as_deref(),
+        input,
+        "--from",
+        "From (index, address, or tornado): ",
+    )?;
     let tornado = from.eq_ignore_ascii_case("tornado");
-    if tornado {
-        ensure_phrase(&instance, &profile, NO_EXTERNAL_TORNADO).await?;
-    }
     let asset = chosen_asset(&instance, &profile, args.asset.as_deref(), input, tornado).await?;
     if tornado && matches!(asset, Asset::Erc20(_)) {
         return Err(failure::usage(
@@ -531,27 +529,32 @@ async fn from_account(plan: &Plan<'_>, source: Source) -> Result<(), anyhow::Err
 }
 
 async fn from_tornado(plan: &Plan<'_>) -> Result<(), anyhow::Error> {
-    let phrase = mnemonic(plan.instance, plan.profile).await?;
-    let vault = open_vault(plan.instance, plan.profile, &phrase, plan.endpoint.clone()).await?;
+    let keys = Keys::open(plan.instance, plan.profile).await?;
+    let vault = open_vault(plan.instance, plan.profile, &keys, plan.endpoint.clone()).await?;
     eprintln!("Syncing Tornado pools...");
-    let held = vault.notes().await?;
-    let fresh = plan
-        .instance
-        .fresh_address(plan.profile, &phrase, plan.endpoint.as_ref())
+    let held = vault.store().notes().await?;
+    let fresh = keys
+        .fresh_address(plan.instance, plan.profile, plan.endpoint.as_ref())
         .await?;
+    let owner = keys
+        .account(fresh.index, plan.profile.profile_index)
+        .await?
+        .signer;
     let bundler_urls = plan.instance.bundler_urls().await?;
     let bundler = first_bundler(&bundler_urls)?;
     let send = [Call::new(plan.to.address, Bytes::new(), plan.amount)];
     let mut notes = cover_notes(plan.amount, &held)?;
     let mut attempts = 0;
+    keys.confirm_on_device(&format!(
+        "{}, and 1 more for each note added if the fee leaves them short",
+        spend_requests(&notes)
+    ));
     let quoted = loop {
         ensure_paymaster(&notes)?;
         let quoted = quote_shielded(ShieldedWithdrawal {
-            phrase: &phrase,
-            profile_index: plan.profile.profile_index,
+            owner: owner.clone(),
             endpoint: plan.endpoint.as_ref(),
             vault: &vault,
-            fresh_index: fresh.index,
             notes: &notes,
             asset: &edw_core::vault::tornadocash::Asset::ETH,
             forward_to: None,
@@ -602,8 +605,9 @@ async fn from_tornado(plan: &Plan<'_>) -> Result<(), anyhow::Error> {
         declined();
         return Ok(());
     }
-    keep_fresh(plan.instance, plan.profile, &fresh).await;
+    keys.confirm_on_device("the EIP-7702 delegation and the user operation");
     let submitted = quoted.submit().await?;
+    keep_fresh(plan.instance, plan.profile, &fresh).await;
     let included = submitted.wait().await?;
     if let Some(cost) = measured(&included).await {
         report.fee = Some(format_eth(cost.fee));

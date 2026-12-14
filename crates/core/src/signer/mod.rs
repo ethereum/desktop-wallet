@@ -6,6 +6,7 @@ use alloy_primitives::{Address, Signature};
 use serde::{Deserialize, Serialize};
 
 pub mod ledger;
+pub mod note;
 pub mod simple;
 
 /// A trait representing a key that can sign messages.

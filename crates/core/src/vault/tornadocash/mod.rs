@@ -1,11 +1,11 @@
 use std::{
     collections::HashMap,
+    fmt,
     sync::{Arc, LazyLock},
 };
 
 use alloy_primitives::{Address, B256, U256};
-use alloy_signer::{Signer, k256::ecdsa::SigningKey};
-use alloy_signer_local::PrivateKeySigner;
+use alloy_signer::Signer;
 use alloy_sol_types::{SolCall, sol};
 pub use amount::{
     AmountError, PoolSelection, SUPPORTED_ASSETS, cover_notes, denominations, deposit_pools,
@@ -74,10 +74,18 @@ static CIRCUIT: LazyLock<Result<CircuitArtifacts, String>> = LazyLock::new(|| {
 /// Each deposit creates one note in a single pool, and each withdrawal spends one note. Choosing
 /// which pools to deposit to and which notes to withdraw is left to the caller.
 pub struct TornadoVault<S: Signer + Send + Sync> {
-    selection: PoolSelection,
-    trees_cache: Mutex<HashMap<Pool, MerkleTree>>,
+    store: TornadoNoteStore,
     address: Address,
     keychain: Keychain<S>,
+}
+
+/// The notes a Tornado vault has recorded, with the pool events that update them.
+///
+/// Reading and syncing need no signer. Deriving a note, to deposit or spend it, is left to
+/// [`TornadoVault`].
+pub struct TornadoNoteStore {
+    selection: PoolSelection,
+    trees_cache: Mutex<HashMap<Pool, MerkleTree>>,
     provider: Arc<dyn NetworkEndpoint>,
     syncer: DynSyncer,
     db: Arc<dyn Database>,
@@ -114,6 +122,15 @@ pub struct UnspentNote {
     pub pool_id: String,
 }
 
+enum DepositError {
+    Unsigned(TornadoVaultError),
+    Other(TornadoVaultError),
+}
+
+/// A kohaku-rs keychain error, shown without the prefix it puts on a signer failure.
+#[derive(Debug)]
+pub struct KeychainFailure(KeychainError);
+
 #[derive(Debug, thiserror::Error)]
 pub enum TornadoVaultError {
     #[error(transparent)]
@@ -126,8 +143,8 @@ pub enum TornadoVaultError {
     Provider(#[from] crate::network::NetworkEndpointError),
     #[error("syncer error: {0}")]
     Syncer(#[from] kohaku_tornadocash_syncer::SyncerError),
-    #[error("keychain error: {0}")]
-    Keychain(#[from] KeychainError),
+    #[error(transparent)]
+    Keychain(KeychainFailure),
     #[error("withdrawal error: {0}")]
     Withdrawal(#[from] WithdrawalError),
     #[error("circuit artifacts error: {0}")]
@@ -148,29 +165,444 @@ pub enum TornadoVaultError {
     UnsupportedVaultId(VaultId),
 }
 
-impl TornadoVault<PrivateKeySigner> {
-    /// A vault whose notes come from `signing_key`. Pools sync from `indexer_url` when it is set,
+impl From<KeychainError> for TornadoVaultError {
+    fn from(error: KeychainError) -> Self {
+        Self::Keychain(KeychainFailure(error))
+    }
+}
+
+impl KeychainFailure {
+    /// The signer's own error for a signer failure, since kohaku-rs's message only prefixes it.
+    fn shown(&self) -> &(dyn std::error::Error + 'static) {
+        match &self.0 {
+            KeychainError::Signer(error) => error,
+            error => error,
+        }
+    }
+}
+
+impl fmt::Display for KeychainFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.shown(), f)
+    }
+}
+
+impl std::error::Error for KeychainFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.shown().source()
+    }
+}
+
+impl<E: Into<TornadoVaultError>> From<E> for DepositError {
+    fn from(error: E) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl<S: Signer + Send + Sync> TornadoVault<S> {
+    /// A vault whose notes come from `signer`. Pools sync from `indexer_url` when it is set,
     /// then the endpoint.
     ///
     /// # Errors
     /// Returns an error if the Saga client cannot be obtained.
     pub fn open(
-        signing_key: SigningKey,
+        signer: S,
         db: Arc<dyn Database>,
         endpoint: Arc<dyn NetworkEndpoint>,
         indexer_url: Option<&str>,
     ) -> Result<Self, TornadoVaultError> {
         let syncer = ChainedSyncer::tornado(endpoint.clone(), indexer_url)?;
         Ok(Self::with_syncer(
-            PrivateKeySigner::from_signing_key(signing_key),
+            signer,
             db,
             endpoint,
             DynSyncer::new(syncer),
         ))
     }
+
+    pub fn new(signer: S, db: Arc<dyn Database>, provider: Arc<dyn NetworkEndpoint>) -> Self {
+        let syncer = DynSyncer::new(NetworkEndpointSyncer::new(provider.clone()));
+        Self::with_syncer(signer, db, provider, syncer)
+    }
+
+    /// `syncer` replaces the endpoint log syncer, for a chain that can read a CDN first.
+    #[must_use]
+    pub fn with_syncer(
+        signer: S,
+        db: Arc<dyn Database>,
+        provider: Arc<dyn NetworkEndpoint>,
+        syncer: DynSyncer,
+    ) -> Self {
+        Self {
+            store: TornadoNoteStore::with_syncer(db, provider, syncer),
+            address: signer.address(),
+            keychain: Keychain::new(signer),
+        }
+    }
+
+    /// Recovers all notes derived from the vault's signer for the given pools.
+    ///
+    /// Keeps local reservations, including unbroadcast deposits. Recovery never rewinds the
+    /// nonce counter. `gap_limit` recovery defaults apply only when discovering unknown notes.
+    pub async fn recover(&self, pools: &[Pool]) -> Result<(), TornadoVaultError> {
+        self.recover_with_gap(pools, None).await
+    }
+
+    /// Recovers with an explicit discovery gap for seed-only restores after abandoned preparations.
+    pub async fn recover_with_gap(
+        &self,
+        pools: &[Pool],
+        gap_limit: Option<u64>,
+    ) -> Result<(), TornadoVaultError> {
+        self.recover_with_gap_and_progress(pools, gap_limit, |_, _, _| {})
+            .await
+    }
+
+    async fn recover_with_gap_and_progress(
+        &self,
+        pools: &[Pool],
+        gap_limit: Option<u64>,
+        mut progress: impl FnMut(usize, usize, &Pool),
+    ) -> Result<(), TornadoVaultError> {
+        for pool in pools {
+            self.store.check_pool(pool)?;
+        }
+        let _guard = self.store.operation_lock().await?;
+        self.store.track(pools).await?;
+        let end = self.store.provider.block_height().await?.saturating_add(1);
+        for (index, pool) in pools.iter().enumerate() {
+            progress(index + 1, pools.len(), pool);
+            self.store.sync_pool(pool, end).await?;
+        }
+
+        let mut snapshots = Vec::new();
+        for pool in pools {
+            snapshots.extend(self.store.pool_db(pool).snapshots().await?);
+        }
+        let recovered = recover(&self.keychain, &snapshots, gap_limit).await?;
+        // Publish the recovered high-water mark before writing recovered records, so an
+        // interrupted rescan cannot leave newly discovered notes ahead of the counter.
+        let recovered_next = recovered
+            .iter()
+            .map(|found| {
+                found
+                    .nonce
+                    .checked_add(1)
+                    .ok_or(TornadoVaultError::NonceExhausted)
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .max()
+            .unwrap_or(0);
+        let stored_next = self.store.db.next_nonce().await?;
+        self.store
+            .db
+            .put_next_nonce(recovered_next.max(stored_next))
+            .await?;
+
+        for pool in pools {
+            let mut notes = self.store.pool_db(pool).notes().await?;
+            for found in recovered.iter().filter(|found| found.pool == *pool) {
+                let note = self.derive_note(found.nonce, pool).await?;
+                let record = NoteRecord {
+                    nonce: found.nonce,
+                    leaf_index: Some(found.deposit.leaf_index),
+                    spent: found.withdrawal.is_some(),
+                    commitment: note.commitment(),
+                    nullifier_hash: note.nullifier_hash(),
+                };
+                if let Some(existing) = notes
+                    .iter_mut()
+                    .find(|existing| existing.commitment == record.commitment)
+                {
+                    *existing = record;
+                } else {
+                    notes.push(record);
+                }
+            }
+            self.store.pool_db(pool).put_notes(&notes).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Recovers notes in every known pool on the vault's current chain.
+    ///
+    /// Nonces are shared across pools. Scanning stops after 20 consecutive nonces with no
+    /// deposit in any pool. Returns how many unspent notes were stored.
+    pub async fn recover_chain(&self) -> Result<usize, TornadoVaultError> {
+        self.recover_chain_with_gap(None).await
+    }
+
+    /// Discovers chain notes with an optional consecutive-unused-nonce limit.
+    pub async fn recover_chain_with_gap(
+        &self,
+        gap_limit: Option<u64>,
+    ) -> Result<usize, TornadoVaultError> {
+        self.recover_chain_with_gap_and_progress(gap_limit, |_, _, _| {})
+            .await
+    }
+
+    pub async fn recover_chain_with_gap_and_progress(
+        &self,
+        gap_limit: Option<u64>,
+        progress: impl FnMut(usize, usize, &Pool),
+    ) -> Result<usize, TornadoVaultError> {
+        let chain_id = self.store.provider.network_id().await?;
+        let pools: Vec<Pool> = Pool::POOLS
+            .iter()
+            .filter(|pool| pool.chain_id == chain_id && self.store.selection.includes(pool))
+            .cloned()
+            .collect();
+        self.recover_with_gap_and_progress(&pools, gap_limit, progress)
+            .await?;
+        let notes = self.store.pool_notes(&pools).await?;
+        Ok(notes
+            .iter()
+            .filter(|note| !note.spent && note.leaf_index.is_some())
+            .count())
+    }
+
+    /// Returns the calls that deposit one new note into `pool`.
+    ///
+    /// ERC-20 deposits are preceded by an approval for the pool's denomination. The pool is
+    /// tracked from then on.
+    pub async fn deposit(&self, pool: &Pool) -> Result<Vec<Call>, TornadoVaultError> {
+        let deposits = self.prepare_deposits(std::slice::from_ref(pool)).await?;
+        Ok(deposits
+            .into_iter()
+            .flat_map(|deposit| deposit.calls)
+            .collect())
+    }
+
+    /// Reserves nonces, records pending notes, and returns calls without checking balances or
+    /// broadcasting. Nonces are persisted before derivation. A failed note signature gives back
+    /// every nonce and pending note of the call; any other partial failure consumes reservations
+    /// but exposes no calldata.
+    ///
+    /// A nonce whose note the synced pool events already hold is recorded as a found note and
+    /// skipped, at the cost of one more signature. Deposits newer than the last sync are not seen,
+    /// so callers sync `pools` first.
+    pub async fn prepare_deposits(
+        &self,
+        pools: &[Pool],
+    ) -> Result<Vec<PreparedDeposit>, TornadoVaultError> {
+        for pool in pools {
+            self.store.check_pool(pool)?;
+        }
+        let _guard = self.store.operation_lock().await?;
+        self.store.track(pools).await?;
+        let mut deposits = Vec::with_capacity(pools.len());
+        for pool in pools {
+            match self.deposit_note(pool).await {
+                Ok(deposit) => deposits.push(deposit),
+                Err(DepositError::Unsigned(error)) => {
+                    self.release(&deposits).await?;
+                    return Err(error);
+                }
+                Err(DepositError::Other(error)) => return Err(error),
+            }
+        }
+        Ok(deposits)
+    }
+
+    /// Returns the call that withdraws `note` to `to`.
+    ///
+    /// Withdrawing several notes to the same recipient links them on-chain.
+    pub async fn withdraw(
+        &self,
+        note: &TornadoNote,
+        to: &VaultId,
+    ) -> Result<Call, TornadoVaultError> {
+        #[expect(irrefutable_let_patterns)]
+        let VaultId::Address(recipient) = to else {
+            return Err(TornadoVaultError::UnsupportedVaultId(to.clone()));
+        };
+        let (withdrawal, proof) = self.withdrawal_inputs(note, *recipient).await?;
+        let proven = withdrawal.prove(&proof, circuit()?, &mut rand::rng())?;
+        let call = proven.call();
+        Ok(Call::new(call.target, call.input, call.value))
+    }
+
+    /// The unproven withdrawal of `note` to `recipient`, and the merkle proof it commits to.
+    ///
+    /// Syncs the pool first, so the proof is against a root still in the pool's on-chain history.
+    /// The caller proves it, which is what a paymaster user operation does for its sponsoring note.
+    pub async fn withdrawal_inputs(
+        &self,
+        note: &TornadoNote,
+        recipient: Address,
+    ) -> Result<(Withdrawal, MerkleProof), TornadoVaultError> {
+        self.store.check_pool(&note.pool)?;
+        if note.spent {
+            return Err(TornadoVaultError::NoteSpent(note.nonce));
+        }
+        let Some(leaf_index) = note.leaf_index else {
+            return Err(TornadoVaultError::NoteNotMined(note.nonce));
+        };
+
+        self.store.sync(std::slice::from_ref(&note.pool)).await?;
+        let derived = self.derive_note(note.nonce, &note.pool).await?;
+        let proof = self.store.merkle_proof(&note.pool, leaf_index).await?;
+        Ok((Withdrawal::new(&note.pool, derived, recipient), proof))
+    }
+
+    /// Reserves the next nonce whose note `pool` does not already hold and returns the call that
+    /// deposits it. On a failed signature the counter is left at the nonce that failed.
+    async fn deposit_note(&self, pool: &Pool) -> Result<PreparedDeposit, DepositError> {
+        let pool_db = self.store.pool_db(pool);
+        let snapshots = pool_db.snapshots().await?;
+        let (nonce, note) = loop {
+            //? Reserve the nonce before deriving the note to avoid re-using a nonce.
+            let nonce = self.store.db.next_nonce().await?;
+            self.store
+                .db
+                .put_next_nonce(
+                    nonce
+                        .checked_add(1)
+                        .ok_or(TornadoVaultError::NonceExhausted)?,
+                )
+                .await?;
+            let note = match self.derive_note(nonce, pool).await {
+                Ok(note) => note,
+                Err(error) => {
+                    self.store.db.put_next_nonce(nonce).await?;
+                    return Err(DepositError::Unsigned(error));
+                }
+            };
+
+            let mut record = NoteRecord {
+                nonce,
+                commitment: note.commitment(),
+                nullifier_hash: note.nullifier_hash(),
+                leaf_index: None,
+                spent: false,
+            };
+            for snapshot in &snapshots {
+                apply_events(std::slice::from_mut(&mut record), snapshot.events());
+            }
+            let found = record.leaf_index.is_some();
+            let mut notes = pool_db.notes().await?;
+            match notes
+                .iter_mut()
+                .find(|existing| existing.commitment == record.commitment)
+            {
+                Some(existing) => *existing = record,
+                None => notes.push(record),
+            }
+            pool_db.put_notes(&notes).await?;
+            if !found {
+                break (nonce, note);
+            }
+            eprintln!("Note {nonce} is already on chain; using the next nonce.");
+        };
+
+        let commitment = note.commitment().into();
+        let deposit = Deposit::new(pool, note);
+        let mut calls: Vec<Call> = approval(pool).into_iter().collect();
+        let call = deposit.call();
+        calls.push(Call::new(call.target, call.input, call.value));
+        Ok(PreparedDeposit {
+            pool: pool.clone(),
+            nonce,
+            commitment,
+            calls,
+        })
+    }
+
+    /// Forgets `deposits` that were never sent and rewinds the nonce counter to the first of them.
+    ///
+    /// Pass every deposit of the latest [`Self::prepare_deposits`] call, before preparing more.
+    pub async fn release_unsent(
+        &self,
+        deposits: &[PreparedDeposit],
+    ) -> Result<(), TornadoVaultError> {
+        let _guard = self.store.operation_lock().await?;
+        self.release(deposits).await
+    }
+
+    /// Forgets the pending `deposits` and rewinds the nonce counter to the first of them.
+    async fn release(&self, deposits: &[PreparedDeposit]) -> Result<(), TornadoVaultError> {
+        for deposit in deposits {
+            let pool_db = self.store.pool_db(&deposit.pool);
+            let mut notes = pool_db.notes().await?;
+            notes.retain(|note| note.nonce != deposit.nonce);
+            pool_db.put_notes(&notes).await?;
+        }
+        if let Some(first) = deposits.first() {
+            self.store.db.put_next_nonce(first.nonce).await?;
+        }
+        Ok(())
+    }
+
+    async fn derive_note(&self, nonce: u64, pool: &Pool) -> Result<Note, TornadoVaultError> {
+        Ok(self.keychain.note(nonce, pool).await?.note)
+    }
+
+    #[must_use]
+    pub fn with_pool_selection(mut self, selection: PoolSelection) -> Self {
+        self.store = self.store.with_pool_selection(selection);
+        self
+    }
+
+    /// The vault's notes, which can be read and synced without its signer.
+    pub fn store(&self) -> &TornadoNoteStore {
+        &self.store
+    }
 }
 
-impl<S: Signer + Send + Sync> TornadoVault<S> {
+#[async_trait::async_trait]
+impl<S: Signer + Send + Sync> Vault for TornadoVault<S> {
+    fn tag(&self) -> &'static str {
+        "tornado"
+    }
+
+    fn id(&self) -> VaultId {
+        VaultId::Address(self.address)
+    }
+
+    fn visibility(&self) -> Visibility {
+        Visibility::Private
+    }
+
+    async fn balance(&self, asset: &AssetId) -> Result<Balance, VaultError> {
+        let _guard = self.store.operation_lock().await?;
+        let pools = self.store.tracked_pools(asset).await?;
+        self.store.sync_unlocked(&pools).await?;
+
+        let notes = self.store.pool_notes(&pools).await?;
+        Ok(note_balance(&notes))
+    }
+}
+
+impl TornadoNoteStore {
+    /// A store whose pools sync from `indexer_url` when it is set, then the endpoint.
+    ///
+    /// # Errors
+    /// Returns an error if the Saga client cannot be obtained.
+    pub fn open(
+        db: Arc<dyn Database>,
+        endpoint: Arc<dyn NetworkEndpoint>,
+        indexer_url: Option<&str>,
+    ) -> Result<Self, TornadoVaultError> {
+        let syncer = ChainedSyncer::tornado(endpoint.clone(), indexer_url)?;
+        Ok(Self::with_syncer(db, endpoint, DynSyncer::new(syncer)))
+    }
+
+    fn with_syncer(
+        db: Arc<dyn Database>,
+        provider: Arc<dyn NetworkEndpoint>,
+        syncer: DynSyncer,
+    ) -> Self {
+        Self {
+            selection: PoolSelection::default(),
+            trees_cache: Mutex::new(HashMap::new()),
+            provider,
+            syncer,
+            db,
+        }
+    }
+
     pub async fn deposit_pools(&self, amount: U256) -> Result<Vec<Pool>, TornadoVaultError> {
         Ok(deposit_pools_with_selection(
             amount,
@@ -178,6 +610,7 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
             self.selection,
         )?)
     }
+
     pub async fn deposit_pools_for_asset(
         &self,
         amount: U256,
@@ -223,30 +656,6 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
             .map_err(db::TornadoVaultDbError::from)?)
     }
 
-    pub fn new(signer: S, db: Arc<dyn Database>, provider: Arc<dyn NetworkEndpoint>) -> Self {
-        let syncer = DynSyncer::new(NetworkEndpointSyncer::new(provider.clone()));
-        Self::with_syncer(signer, db, provider, syncer)
-    }
-
-    /// `syncer` replaces the endpoint log syncer, for a chain that can read a CDN first.
-    #[must_use]
-    pub fn with_syncer(
-        signer: S,
-        db: Arc<dyn Database>,
-        provider: Arc<dyn NetworkEndpoint>,
-        syncer: DynSyncer,
-    ) -> Self {
-        Self {
-            selection: PoolSelection::default(),
-            trees_cache: Mutex::new(HashMap::new()),
-            address: signer.address(),
-            keychain: Keychain::new(signer),
-            provider,
-            syncer,
-            db,
-        }
-    }
-
     #[must_use]
     pub fn with_pool_selection(mut self, selection: PoolSelection) -> Self {
         self.selection = selection;
@@ -278,159 +687,6 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
         }
 
         Ok(())
-    }
-
-    /// Recovers all notes derived from the vault's signer for the given pools.
-    ///
-    /// Keeps local reservations, including unbroadcast deposits. Recovery never rewinds the
-    /// nonce counter. `gap_limit` recovery defaults apply only when discovering unknown notes.
-    pub async fn recover(&self, pools: &[Pool]) -> Result<(), TornadoVaultError> {
-        self.recover_with_gap(pools, None).await
-    }
-
-    /// Recovers with an explicit discovery gap for seed-only restores after abandoned preparations.
-    pub async fn recover_with_gap(
-        &self,
-        pools: &[Pool],
-        gap_limit: Option<u64>,
-    ) -> Result<(), TornadoVaultError> {
-        self.recover_with_gap_and_progress(pools, gap_limit, |_, _, _| {})
-            .await
-    }
-
-    async fn recover_with_gap_and_progress(
-        &self,
-        pools: &[Pool],
-        gap_limit: Option<u64>,
-        mut progress: impl FnMut(usize, usize, &Pool),
-    ) -> Result<(), TornadoVaultError> {
-        for pool in pools {
-            self.check_pool(pool)?;
-        }
-        let _guard = self.operation_lock().await?;
-        self.track(pools).await?;
-        let end = self.provider.block_height().await?.saturating_add(1);
-        for (index, pool) in pools.iter().enumerate() {
-            progress(index + 1, pools.len(), pool);
-            self.sync_pool(pool, end).await?;
-        }
-
-        let mut snapshots = Vec::new();
-        for pool in pools {
-            snapshots.extend(self.pool_db(pool).snapshots().await?);
-        }
-        let recovered = recover(&self.keychain, &snapshots, gap_limit).await?;
-        // Publish the recovered high-water mark before writing recovered records, so an
-        // interrupted rescan cannot leave newly discovered notes ahead of the counter.
-        let recovered_next = recovered
-            .iter()
-            .map(|found| {
-                found
-                    .nonce
-                    .checked_add(1)
-                    .ok_or(TornadoVaultError::NonceExhausted)
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .max()
-            .unwrap_or(0);
-        let stored_next = self.db.next_nonce().await?;
-        self.db
-            .put_next_nonce(recovered_next.max(stored_next))
-            .await?;
-
-        for pool in pools {
-            let mut notes = self.pool_db(pool).notes().await?;
-            for found in recovered.iter().filter(|found| found.pool == *pool) {
-                let note = self.derive_note(found.nonce, pool).await?;
-                let record = NoteRecord {
-                    nonce: found.nonce,
-                    leaf_index: Some(found.deposit.leaf_index),
-                    spent: found.withdrawal.is_some(),
-                    commitment: note.commitment(),
-                    nullifier_hash: note.nullifier_hash(),
-                };
-                if let Some(existing) = notes
-                    .iter_mut()
-                    .find(|existing| existing.commitment == record.commitment)
-                {
-                    *existing = record;
-                } else {
-                    notes.push(record);
-                }
-            }
-            self.pool_db(pool).put_notes(&notes).await?;
-        }
-
-        Ok(())
-    }
-
-    /// Recovers notes in every known pool on the vault's current chain.
-    ///
-    /// Nonces are shared across pools. Scanning stops after 20 consecutive nonces with no
-    /// deposit in any pool. Returns how many unspent notes were stored.
-    pub async fn recover_chain(&self) -> Result<usize, TornadoVaultError> {
-        self.recover_chain_with_gap(None).await
-    }
-
-    /// Discovers chain notes with an optional consecutive-unused-nonce limit.
-    pub async fn recover_chain_with_gap(
-        &self,
-        gap_limit: Option<u64>,
-    ) -> Result<usize, TornadoVaultError> {
-        self.recover_chain_with_gap_and_progress(gap_limit, |_, _, _| {})
-            .await
-    }
-
-    pub async fn recover_chain_with_gap_and_progress(
-        &self,
-        gap_limit: Option<u64>,
-        progress: impl FnMut(usize, usize, &Pool),
-    ) -> Result<usize, TornadoVaultError> {
-        let chain_id = self.provider.network_id().await?;
-        let pools: Vec<Pool> = Pool::POOLS
-            .iter()
-            .filter(|pool| pool.chain_id == chain_id && self.selection.includes(pool))
-            .cloned()
-            .collect();
-        self.recover_with_gap_and_progress(&pools, gap_limit, progress)
-            .await?;
-        let notes = self.pool_notes(&pools).await?;
-        Ok(notes
-            .iter()
-            .filter(|note| !note.spent && note.leaf_index.is_some())
-            .count())
-    }
-
-    /// Returns the calls that deposit one new note into `pool`.
-    ///
-    /// ERC-20 deposits are preceded by an approval for the pool's denomination. The pool is
-    /// tracked from then on.
-    pub async fn deposit(&self, pool: &Pool) -> Result<Vec<Call>, TornadoVaultError> {
-        let deposits = self.prepare_deposits(std::slice::from_ref(pool)).await?;
-        Ok(deposits
-            .into_iter()
-            .flat_map(|deposit| deposit.calls)
-            .collect())
-    }
-
-    /// Reserves nonces, records pending notes, and returns calls without checking balances or
-    /// broadcasting. Nonces are persisted before derivation and are never rolled back on error.
-    /// A partial failure consumes reservations but exposes no calldata; gaps are safe.
-    pub async fn prepare_deposits(
-        &self,
-        pools: &[Pool],
-    ) -> Result<Vec<PreparedDeposit>, TornadoVaultError> {
-        for pool in pools {
-            self.check_pool(pool)?;
-        }
-        let _guard = self.operation_lock().await?;
-        self.track(pools).await?;
-        let mut deposits = Vec::with_capacity(pools.len());
-        for pool in pools {
-            deposits.push(self.deposit_note(pool).await?);
-        }
-        Ok(deposits)
     }
 
     /// Returns a list of every note derived from the vault's signer.
@@ -494,73 +750,6 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
         Ok(cleared)
     }
 
-    /// Returns the call that withdraws `note` to `to`.
-    ///
-    /// Withdrawing several notes to the same recipient links them on-chain.
-    pub async fn withdraw(
-        &self,
-        note: &TornadoNote,
-        to: &VaultId,
-    ) -> Result<Call, TornadoVaultError> {
-        #[expect(irrefutable_let_patterns)]
-        let VaultId::Address(recipient) = to else {
-            return Err(TornadoVaultError::UnsupportedVaultId(to.clone()));
-        };
-        let (withdrawal, proof) = self.withdrawal_inputs(note, *recipient).await?;
-        let proven = withdrawal.prove(&proof, circuit()?, &mut rand::rng())?;
-        let call = proven.call();
-        Ok(Call::new(call.target, call.input, call.value))
-    }
-
-    /// The unproven withdrawal of `note` to `recipient`, and the merkle proof it commits to.
-    ///
-    /// Syncs the pool first, so the proof is against a root still in the pool's on-chain history.
-    /// The caller proves it, which is what a paymaster user operation does for its sponsoring note.
-    pub async fn withdrawal_inputs(
-        &self,
-        note: &TornadoNote,
-        recipient: Address,
-    ) -> Result<(Withdrawal, MerkleProof), TornadoVaultError> {
-        self.check_pool(&note.pool)?;
-        if note.spent {
-            return Err(TornadoVaultError::NoteSpent(note.nonce));
-        }
-        let Some(leaf_index) = note.leaf_index else {
-            return Err(TornadoVaultError::NoteNotMined(note.nonce));
-        };
-
-        self.sync(std::slice::from_ref(&note.pool)).await?;
-        let derived = self.derive_note(note.nonce, &note.pool).await?;
-        let proof = self.merkle_proof(&note.pool, leaf_index).await?;
-        Ok((Withdrawal::new(&note.pool, derived, recipient), proof))
-    }
-}
-
-#[async_trait::async_trait]
-impl<S: Signer + Send + Sync> Vault for TornadoVault<S> {
-    fn tag(&self) -> &'static str {
-        "tornado"
-    }
-
-    fn id(&self) -> VaultId {
-        VaultId::Address(self.address)
-    }
-
-    fn visibility(&self) -> Visibility {
-        Visibility::Private
-    }
-
-    async fn balance(&self, asset: &AssetId) -> Result<Balance, VaultError> {
-        let _guard = self.operation_lock().await?;
-        let pools = self.tracked_pools(asset).await?;
-        self.sync_unlocked(&pools).await?;
-
-        let notes = self.pool_notes(&pools).await?;
-        Ok(note_balance(&notes))
-    }
-}
-
-impl<S: Signer + Send + Sync> TornadoVault<S> {
     /// The current network's pools for `asset`, largest denomination first.
     async fn pools(&self, asset: &AssetId) -> Result<Vec<Pool>, TornadoVaultError> {
         let chain_id = self.provider.network_id().await?;
@@ -590,17 +779,15 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
     /// Adds `pools` to the tracked pools.
     async fn track(&self, pools: &[Pool]) -> Result<(), TornadoVaultError> {
         let mut tracked = self.db.tracked_pools().await?;
-        let untracked: Vec<Pool> = pools
-            .iter()
-            .filter(|pool| !tracked.contains(pool))
-            .cloned()
-            .collect();
-        if untracked.is_empty() {
-            return Ok(());
+        let known = tracked.len();
+        for pool in pools {
+            if !tracked.contains(pool) {
+                tracked.push(pool.clone());
+            }
         }
-
-        tracked.extend(untracked);
-        self.db.put_tracked_pools(&tracked).await?;
+        if tracked.len() > known {
+            self.db.put_tracked_pools(&tracked).await?;
+        }
         Ok(())
     }
 
@@ -639,43 +826,6 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
         Ok(notes)
     }
 
-    /// Reserves the next nonce for a new note in `pool` and returns the call that deposits it.
-    async fn deposit_note(&self, pool: &Pool) -> Result<PreparedDeposit, TornadoVaultError> {
-        //? Reserve the nonce before deriving the note to avoid re-using a nonce.
-        let nonce = self.db.next_nonce().await?;
-        self.db
-            .put_next_nonce(
-                nonce
-                    .checked_add(1)
-                    .ok_or(TornadoVaultError::NonceExhausted)?,
-            )
-            .await?;
-        let note = self.derive_note(nonce, pool).await?;
-
-        let pool_db = self.pool_db(pool);
-        let mut notes = pool_db.notes().await?;
-        notes.push(NoteRecord {
-            nonce,
-            commitment: note.commitment(),
-            nullifier_hash: note.nullifier_hash(),
-            leaf_index: None,
-            spent: false,
-        });
-        pool_db.put_notes(&notes).await?;
-
-        let commitment = note.commitment().into();
-        let deposit = Deposit::new(pool, note);
-        let mut calls: Vec<Call> = approval(pool).into_iter().collect();
-        let call = deposit.call();
-        calls.push(Call::new(call.target, call.input, call.value));
-        Ok(PreparedDeposit {
-            pool: pool.clone(),
-            nonce,
-            commitment,
-            calls,
-        })
-    }
-
     async fn merkle_proof(
         &self,
         pool: &Pool,
@@ -699,10 +849,6 @@ impl<S: Signer + Send + Sync> TornadoVault<S> {
                 .map_err(|e| TornadoVaultError::MerkleTree(e.to_string()))?;
         }
         Ok(tree)
-    }
-
-    async fn derive_note(&self, nonce: u64, pool: &Pool) -> Result<Note, TornadoVaultError> {
-        Ok(self.keychain.note(nonce, pool).await?.note)
     }
 
     fn pool_db(&self, pool: &Pool) -> ScopedDatabase {
@@ -844,6 +990,21 @@ mod tests {
             leaf_index,
             spent,
         }
+    }
+
+    #[test]
+    fn a_signer_failure_shows_the_signer_message_and_keeps_its_cause() {
+        let signing = crate::signer::ledger::LedgerAccountError::Signing(
+            alloy_signer::Error::other("hidapi error"),
+        );
+        let error =
+            TornadoVaultError::from(KeychainError::from(alloy_signer::Error::other(signing)));
+
+        assert_eq!(error.to_string(), "the Ledger did not sign");
+        assert_eq!(
+            std::error::Error::source(&error).map(ToString::to_string),
+            Some("hidapi error".to_string())
+        );
     }
 
     #[test]

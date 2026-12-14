@@ -62,18 +62,70 @@ impl Keyring {
         u32::try_from(stored).map_err(|_| MnemonicError::TooMany)
     }
 
-    /// Stores `signer`. Errors if it is already stored.
+    /// Errors if `signer`'s seed is already stored, as a signer or as a recovery phrase.
+    pub async fn check_new_external_signer(
+        &self,
+        signer: &ExternalSigner,
+    ) -> Result<(), MnemonicError> {
+        if let Some(existing) = self
+            .db
+            .get_external_signers()
+            .await?
+            .iter()
+            .find(|record| record.signer == *signer)
+        {
+            return Err(MnemonicError::DuplicateSigner {
+                index: existing.index,
+            });
+        }
+        let ExternalSigner::Ledger { identity } = signer;
+        for record in self.mnemonics().await? {
+            if record.mnemonic()?.standard_address(0, 0)? == *identity {
+                return Err(MnemonicError::DuplicateSeed {
+                    index: record.index,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Errors if `phrase`'s seed is already stored, as a phrase or as an external signer.
+    pub async fn check_new_mnemonic(&self, phrase: &str) -> Result<(), MnemonicError> {
+        let mnemonic = Mnemonic::parse(phrase)?;
+        let normalized = mnemonic.phrase();
+        if let Some(existing) = self
+            .mnemonics()
+            .await?
+            .iter()
+            .find(|record| record.phrase == normalized.as_str())
+        {
+            return Err(MnemonicError::DuplicatePhrase {
+                index: existing.index,
+            });
+        }
+        let identity = mnemonic.standard_address(0, 0)?;
+        if let Some(existing) = self
+            .db
+            .get_external_signers()
+            .await?
+            .iter()
+            .find(|record| record.signer == ExternalSigner::Ledger { identity })
+        {
+            return Err(MnemonicError::DuplicateSeed {
+                index: existing.index,
+            });
+        }
+        Ok(())
+    }
+
+    /// Stores `signer`. Errors as [`Self::check_new_external_signer`].
     pub async fn add_external_signer(
         &self,
         signer: ExternalSigner,
     ) -> Result<ExternalSignerRecord, MnemonicError> {
         let _guard = self.lock().await?;
+        self.check_new_external_signer(&signer).await?;
         let mut records = self.db.get_external_signers().await?;
-        if let Some(existing) = records.iter().find(|record| record.signer == signer) {
-            return Err(MnemonicError::DuplicateSigner {
-                index: existing.index,
-            });
-        }
         let record = ExternalSignerRecord {
             index: self.next_index().await?,
             signer,
@@ -83,22 +135,15 @@ impl Keyring {
         Ok(record)
     }
 
-    /// Stores `phrase`. Errors if it is already stored.
+    /// Stores `phrase`. Errors as [`Self::check_new_mnemonic`].
     pub async fn add_mnemonic(
         &self,
         phrase: Zeroizing<String>,
     ) -> Result<MnemonicRecord, MnemonicError> {
         let normalized = Mnemonic::parse(&phrase)?.phrase();
         let _guard = self.lock().await?;
+        self.check_new_mnemonic(&normalized).await?;
         let mut records = self.mnemonics().await?;
-        if let Some(existing) = records
-            .iter()
-            .find(|record| record.phrase == normalized.as_str())
-        {
-            return Err(MnemonicError::DuplicatePhrase {
-                index: existing.index,
-            });
-        }
         let record = MnemonicRecord {
             index: self.next_index().await?,
             phrase: normalized.to_string(),
@@ -150,6 +195,46 @@ mod tests {
         let error = keyring.add_external_signer(LEDGER).await.unwrap_err();
 
         assert!(matches!(error, MnemonicError::DuplicateSigner { index: 0 }));
+    }
+
+    #[tokio::test]
+    async fn a_ledger_of_a_stored_phrase_cannot_be_stored() {
+        let keyring = Keyring::new(Arc::new(MemoryDatabase::new()));
+        let identity = Mnemonic::parse(FIXTURE)
+            .unwrap()
+            .standard_address(0, 0)
+            .unwrap();
+        keyring
+            .add_mnemonic(Zeroizing::new(FIXTURE.to_string()))
+            .await
+            .unwrap();
+
+        let error = keyring
+            .add_external_signer(ExternalSigner::Ledger { identity })
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, MnemonicError::DuplicateSeed { index: 0 }));
+    }
+
+    #[tokio::test]
+    async fn the_phrase_of_a_stored_ledger_cannot_be_stored() {
+        let keyring = Keyring::new(Arc::new(MemoryDatabase::new()));
+        let identity = Mnemonic::parse(FIXTURE)
+            .unwrap()
+            .standard_address(0, 0)
+            .unwrap();
+        keyring
+            .add_external_signer(ExternalSigner::Ledger { identity })
+            .await
+            .unwrap();
+
+        let error = keyring
+            .add_mnemonic(Zeroizing::new(FIXTURE.to_string()))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, MnemonicError::DuplicateSeed { index: 0 }));
     }
 
     #[tokio::test]
