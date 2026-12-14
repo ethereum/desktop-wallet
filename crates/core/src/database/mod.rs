@@ -25,9 +25,7 @@ pub trait Database: Send + Sync {
 
     async fn get(&self, key: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>, DatabaseError>;
 
-    /// Applies `ops` in order as one atomic write. If it fails or the process stops partway,
-    /// either every operation takes effect or none does. A later operation on a key overrides
-    /// an earlier one.
+    /// Applies `ops` in order as one atomic write.
     async fn batch(&self, ops: Vec<BatchOp>) -> Result<(), DatabaseError>;
 
     async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError> {
@@ -39,7 +37,6 @@ pub trait Database: Send + Sync {
     }
 }
 
-/// One write in a [`Database::batch`].
 pub enum BatchOp {
     Put {
         key: Vec<u8>,

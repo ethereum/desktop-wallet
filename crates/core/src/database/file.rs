@@ -9,7 +9,6 @@ use zeroize::Zeroizing;
 
 use super::{BatchOp, Database, DatabaseError};
 
-// The store's own files. Record files are named by hex digests, so these can't collide.
 const WRITER_LOCK: &str = ".writer-lock";
 const JOURNAL: &str = ".batch-journal";
 const JOURNAL_TMP: &str = ".batch-journal.tmp";
@@ -22,14 +21,10 @@ const JOURNAL_DELETE: u8 = 1;
 ///
 /// On Unix the directory is `0700` and each record `0600`. This is not encryption: wrap it
 /// in [`super::encrypted::EncryptedDatabase`] before storing anything sensitive.
-///
-/// A batch of more than one write is journaled before it is applied. If a process stops
-/// partway, the next [`FileDatabase::open`] or write, from any process, finishes the batch.
 pub struct FileDatabase {
     dir: PathBuf,
 }
 
-/// A write addressed by record file. `None` deletes the record.
 struct RecordWrite {
     digest: [u8; 32],
     value: Option<Zeroizing<Vec<u8>>>,
@@ -122,16 +117,13 @@ fn record_path(dir: &Path, digest: &[u8; 32]) -> PathBuf {
     dir.join(hex::encode(digest))
 }
 
-/// Serializes writers across processes. This is a separate file from `.operation-lock`,
-/// which a caller may already hold around the write.
+/// Separate from `.operation-lock`, which the caller may already hold.
 fn lock_writers(dir: &Path) -> Result<std::fs::File, std::io::Error> {
     let file = create_private_file(&dir.join(WRITER_LOCK))?;
     file.lock()?;
     Ok(file)
 }
 
-/// Applies `writes` as one atomic write. A pending batch is finished first, so its writes
-/// can never land after these.
 fn write_records(dir: &Path, writes: &[RecordWrite]) -> Result<(), std::io::Error> {
     let _writer = lock_writers(dir)?;
     finish_pending_batch(dir)?;
@@ -148,7 +140,6 @@ fn write_records(dir: &Path, writes: &[RecordWrite]) -> Result<(), std::io::Erro
     }
 }
 
-/// Discards a journal that was never committed and finishes one that was.
 fn finish_pending_batch(dir: &Path) -> Result<(), std::io::Error> {
     remove_if_present(&dir.join(JOURNAL_TMP))?;
     let journal = match std::fs::read(dir.join(JOURNAL)) {
@@ -159,7 +150,6 @@ fn finish_pending_batch(dir: &Path) -> Result<(), std::io::Error> {
     apply_journal(dir, &decode_journal(&journal)?)
 }
 
-/// Writes the journal and publishes it with a rename, which commits the batch.
 fn commit_journal(dir: &Path, writes: &[RecordWrite]) -> Result<(), std::io::Error> {
     let tmp = dir.join(JOURNAL_TMP);
     let commit = || -> Result<(), std::io::Error> {
@@ -174,7 +164,6 @@ fn commit_journal(dir: &Path, writes: &[RecordWrite]) -> Result<(), std::io::Err
     })
 }
 
-/// Applies a committed journal's writes and then removes it. Applying it again is harmless.
 fn apply_journal(dir: &Path, writes: &[RecordWrite]) -> Result<(), std::io::Error> {
     for write in writes {
         apply_record(dir, write)?;
@@ -184,7 +173,6 @@ fn apply_journal(dir: &Path, writes: &[RecordWrite]) -> Result<(), std::io::Erro
     sync_dir(dir)
 }
 
-/// Writes or deletes one record file. The caller syncs the directory afterwards.
 fn apply_record(dir: &Path, write: &RecordWrite) -> Result<(), std::io::Error> {
     let path = record_path(dir, &write.digest);
     let Some(value) = &write.value else {
@@ -212,8 +200,6 @@ fn remove_if_present(path: &Path) -> Result<(), std::io::Error> {
     }
 }
 
-/// `EDWJRNL1`, then for each write a tag byte and the record digest. A put follows them
-/// with the value's length as a little-endian `u64` and the value itself.
 fn encode_journal(writes: &[RecordWrite]) -> Zeroizing<Vec<u8>> {
     let len = JOURNAL_MAGIC.len()
         + writes
@@ -381,7 +367,6 @@ mod tests {
     async fn committed_batch_is_finished_on_open() {
         let dir = TempDir::new();
         FileDatabase::open(dir.path()).unwrap();
-        // A process that stops after committing leaves the journal behind.
         commit_journal(
             dir.path(),
             &[record(b"first", b"one"), record(b"second", b"two")],
@@ -399,7 +384,6 @@ mod tests {
     async fn uncommitted_batch_is_discarded_on_open() {
         let dir = TempDir::new();
         FileDatabase::open(dir.path()).unwrap();
-        // A process that stops before the rename leaves only the temporary journal.
         let journal = encode_journal(&[record(b"first", b"one"), record(b"second", b"two")]);
         std::fs::write(dir.path().join(JOURNAL_TMP), &*journal).unwrap();
 
