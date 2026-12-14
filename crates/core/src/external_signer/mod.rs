@@ -1,7 +1,7 @@
 use alloy_primitives::Address;
 use serde::{Deserialize, Serialize};
 
-use crate::signer::ledger::{LedgerAccount, LedgerAccountError};
+use crate::signer::ledger::{LedgerAccount, LedgerAccountError, LedgerDevice};
 
 pub mod db;
 
@@ -14,26 +14,37 @@ pub struct ExternalSignerRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExternalSigner {
-    /// A Ledger running the Ethereum app, identified by its address at `m/44'/60'/0'/0/0`.
+    /// A Ledger running EDW Signer, identified by its address at `m/44'/60'/0'/0/0`.
     Ledger { identity: Address },
 }
 
 impl ExternalSignerRecord {
-    /// Connects to the signer for standard address `address_index` of `profile_index`.
+    /// Connects to this signer's device.
     ///
     /// # Errors
     /// Returns [`LedgerAccountError::WrongDevice`] if the connected Ledger is not this one, and
-    /// otherwise as [`LedgerAccount::connect`].
+    /// otherwise as [`LedgerDevice::connect`] and [`LedgerDevice::identity`].
+    pub async fn connect_device(&self) -> Result<LedgerDevice, LedgerAccountError> {
+        let ExternalSigner::Ledger { identity } = self.signer;
+        let device = LedgerDevice::connect().await?;
+        if device.identity().await? != identity {
+            return Err(LedgerAccountError::WrongDevice);
+        }
+        Ok(device)
+    }
+
+    /// Connects to the signer for standard address `address_index` of `profile_index`.
+    ///
+    /// # Errors
+    /// As [`Self::connect_device`] and [`LedgerDevice::account`].
     pub async fn connect(
         &self,
         address_index: u32,
         profile_index: u32,
     ) -> Result<LedgerAccount, LedgerAccountError> {
-        let ExternalSigner::Ledger { identity } = self.signer;
-        let account = LedgerAccount::connect(address_index, profile_index).await?;
-        if account.identity().await? != identity {
-            return Err(LedgerAccountError::WrongDevice);
-        }
-        Ok(account)
+        self.connect_device()
+            .await?
+            .account(address_index, profile_index)
+            .await
     }
 }

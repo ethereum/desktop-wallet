@@ -13,9 +13,9 @@ use crate::{
     profile::ProfileArg,
     report::Report,
     spend::{
-        AmountArgs, Consent, NO_EXTERNAL_TORNADO, ShieldedWithdrawal, confirm, declined,
-        ensure_paymaster, ensure_phrase, first_bundler, keep_fresh, mnemonic, open_vault,
-        parse_tail_calls, quote_shielded, recipient_address, submit_shielded, tornado_asset,
+        AmountArgs, Consent, Keys, ShieldedWithdrawal, confirm, declined, ensure_paymaster,
+        first_bundler, keep_fresh, open_vault, parse_tail_calls, quote_shielded, recipient_address,
+        spend_requests, submit_shielded, tornado_asset,
     },
 };
 
@@ -31,7 +31,8 @@ pub struct UnshieldArgs {
     /// the fresh address.
     #[arg(long)]
     to: Option<String>,
-    /// Quote the sponsor fee, then stop without signing, sending, or storing the fresh address.
+    /// Quote the sponsor fee, then stop without sending or storing the fresh address. A hardware
+    /// wallet still signs each note the quote spends.
     #[arg(long)]
     dry_run: bool,
     /// Calls after withdrawal, from the fresh account: TARGET:CALLDATA[:WEI],...
@@ -134,7 +135,6 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
     }
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, input).await?;
-    ensure_phrase(&instance, &profile, NO_EXTERNAL_TORNADO).await?;
     let endpoint = instance.rpc().await?;
     let chain_id = endpoint.network_id().await?;
     let asset = tornado_asset(args.asset.as_deref(), chain_id, input)?;
@@ -155,24 +155,26 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
     } else {
         None
     };
-    let phrase = mnemonic(&instance, &profile).await?;
-    let vault = open_vault(&instance, &profile, &phrase, endpoint.clone()).await?;
+    let keys = Keys::open(&instance, &profile).await?;
+    let vault = open_vault(&instance, &profile, &keys, endpoint.clone()).await?;
     eprintln!("Syncing Tornado pools...");
-    let held = vault.notes().await?;
+    let held = vault.store().notes().await?;
     let notes = withdrawal_notes(amount, &held, &asset, chain_id)?;
     ensure_paymaster(&notes)?;
-    let fresh = instance
-        .fresh_address(&profile, &phrase, endpoint.as_ref())
+    let fresh = keys
+        .fresh_address(&instance, &profile, endpoint.as_ref())
         .await?;
     verify_fresh(args.expected_fresh_address, fresh.address)?;
     let bundler_urls = instance.bundler_urls().await?;
     let bundler = first_bundler(&bundler_urls)?;
+    let owner = keys
+        .account(fresh.index, profile.profile_index)
+        .await?
+        .signer;
     let withdrawal = ShieldedWithdrawal {
-        phrase: &phrase,
-        profile_index: profile.profile_index,
+        owner,
         endpoint: endpoint.as_ref(),
         vault: &vault,
-        fresh_index: fresh.index,
         notes: &notes,
         forward_to: to,
         tail_calls: &tails,
@@ -181,6 +183,7 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
         bundler_urls: &bundler_urls,
     };
     if args.dry_run {
+        keys.confirm_on_device(&spend_requests(&notes));
         return emit_quote(
             global,
             withdrawal,
@@ -200,6 +203,10 @@ pub async fn run(global: &GlobalArgs, args: &UnshieldArgs) -> Result<(), anyhow:
         declined();
         return Ok(());
     }
+    keys.confirm_on_device(&format!(
+        "{}, then the EIP-7702 delegation and the user operation",
+        spend_requests(&notes)
+    ));
     let submitted = submit_shielded(withdrawal).await?;
     keep_fresh(&instance, &profile, &fresh).await;
     let transaction = submitted.wait().await?.transaction;

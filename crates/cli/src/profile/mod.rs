@@ -10,11 +10,14 @@ use anyhow::Context;
 use clap::{ArgGroup, Args, Subcommand};
 use edw_core::{
     external_signer::ExternalSigner,
-    instance::Instance,
-    mnemonic::scan::EoaScan,
+    instance::{Instance, InstanceError},
+    mnemonic::{MnemonicError, scan::EoaScan},
     network::NetworkEndpoint,
     profile::ProfileRecord,
-    signer::{Signer, ledger::LedgerAccount},
+    signer::{
+        Signer,
+        ledger::{LedgerAccount, LedgerDevice},
+    },
 };
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -25,16 +28,19 @@ use crate::{
     report::Report,
     secret_file,
     session::SessionFile,
-    spend::{NO_EXTERNAL_TORNADO, connect_signer, ensure_phrase},
+    spend::{Keys, ensure_phrase},
     unlock,
 };
 
 const ON_DEVICE: &str = "which keeps its recovery phrase on the device";
 
 const PHRASE_MAX_BYTES: u64 = 4096;
+/// kohaku-rs's recovery gap when none is given, which it does not export.
+const DEFAULT_TORNADO_GAP_LIMIT: u64 = 20;
 
 struct Imported {
     profile: ProfileRecord,
+    keys: Keys,
     next_unused: Option<u32>,
     added: Vec<(u32, Address)>,
 }
@@ -106,8 +112,8 @@ pub struct ImportArgs {
     #[arg(long, value_name = "PATH")]
     phrase_file: Option<PathBuf>,
     /// Create the profile on a connected Ledger instead of a recovery phrase. Unlock it and
-    /// open its Ethereum app first.
-    #[arg(long, conflicts_with_all = ["phrase_file", "tornado_gap_limit", "no_extended_pools"])]
+    /// open EDW Signer first.
+    #[arg(long, conflicts_with = "phrase_file")]
     ledger: bool,
     /// Profile index to create. Defaults to 0.
     #[arg(long, hide_short_help = true, default_value_t = 0)]
@@ -424,7 +430,8 @@ impl NewArgs {
             .await?;
         // A brand-new phrase has no deposits to find. A stored phrase might.
         let tornado_notes = if shared.is_some() {
-            recover_tornado(&instance, &profile, None).await
+            let keys = Keys::open(&instance, &profile).await?;
+            recover_tornado(&instance, &profile, &keys, None).await
         } else {
             None
         };
@@ -441,14 +448,25 @@ impl ImportArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
         let input = global.input();
+        let imported = if self.ledger {
+            self.import_ledger(&instance, input).await
+        } else {
+            self.import_phrase(&instance, input).await
+        };
         let Imported {
             profile,
+            keys,
             next_unused,
             added,
-        } = if self.ledger {
-            self.import_ledger(&instance, input).await?
-        } else {
-            self.import_phrase(&instance, input).await?
+        } = match imported {
+            Ok(imported) => imported,
+            Err(error) => {
+                return Err(stored_seed_hint(
+                    error,
+                    &instance.profiles().await?,
+                    self.index,
+                ));
+            }
         };
         let addresses = added
             .iter()
@@ -457,11 +475,8 @@ impl ImportArgs {
                 address: address.to_string(),
             })
             .collect();
-        let tornado_notes = if self.ledger {
-            None
-        } else {
-            recover_tornado(&instance, &profile, self.tornado_gap_limit).await
-        };
+        let tornado_notes =
+            recover_tornado(&instance, &profile, &keys, self.tornado_gap_limit).await;
         ImportReport {
             profile: ProfileSummary::load(&instance, &profile).await?,
             addresses,
@@ -480,18 +495,16 @@ impl ImportArgs {
         eprintln!("Recovery phrase entered; importing profile...");
         let name = prompt_profile_name(self.name.clone(), input)?;
         let (_, profile) = instance.import_profile(phrase, self.index, name).await?;
-        if self.no_extended_pools {
-            instance
-                .set_profile_use_extended_pools(&profile, false)
-                .await?;
-        }
+        self.apply_pool_choice(instance, &profile).await?;
         let scan = scan(instance, &profile, None).await;
         let first = instance.standard_address(&profile, 0).await?;
         let added = instance
             .add_scanned_address_vaults(&profile, scan.as_ref(), first)
             .await?;
+        let keys = Keys::open(instance, &profile).await?;
         Ok(Imported {
             profile,
+            keys,
             next_unused: scan.map(|scan| scan.next_unused),
             added,
         })
@@ -504,20 +517,41 @@ impl ImportArgs {
     ) -> Result<Imported, anyhow::Error> {
         let name = prompt_profile_name(self.name.clone(), input)?;
         eprintln!("Connecting to the Ledger...");
-        let ledger = LedgerAccount::connect(0, self.index).await?;
-        let identity = ledger.identity().await?;
+        let device = LedgerDevice::connect().await?;
+        let identity = device.identity().await?;
+        let ledger = device.account(0, self.index).await?;
+        eprintln!(
+            "Each Tornado note's secret comes from a Ledger signature, which reaches this \
+             computer whenever the note is shielded, spent, or recovered. Anyone who obtains a \
+             note's signature can spend that note."
+        );
         let (_, profile) = instance
             .import_external_profile(ExternalSigner::Ledger { identity }, self.index, name)
             .await?;
+        self.apply_pool_choice(instance, &profile).await?;
         let scan = scan(instance, &profile, Some(&ledger)).await;
         let added = instance
             .add_scanned_address_vaults(&profile, scan.as_ref(), ledger.address())
             .await?;
         Ok(Imported {
             profile,
+            keys: Keys::Device(device),
             next_unused: scan.map(|scan| scan.next_unused),
             added,
         })
+    }
+
+    async fn apply_pool_choice(
+        &self,
+        instance: &Instance,
+        profile: &ProfileRecord,
+    ) -> Result<(), anyhow::Error> {
+        if self.no_extended_pools {
+            instance
+                .set_profile_use_extended_pools(profile, false)
+                .await?;
+        }
+        Ok(())
     }
 
     fn phrase(&self, input: Input) -> Result<Zeroizing<String>, anyhow::Error> {
@@ -549,28 +583,23 @@ impl RescanArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
         let profile = self.profile.resolve(&instance, global.input()).await?;
-
-        if self.tornado_gap_limit.is_some() {
-            ensure_phrase(&instance, &profile, NO_EXTERNAL_TORNADO).await?;
-        }
         let endpoint = instance.rpc().await?;
-        let (added, tornado_notes) =
-            if let Some(external) = instance.external_signer(&profile).await? {
-                let ledger = connect_signer(&external, 0, profile.profile_index).await?;
-                let scan = scan_on(&instance, &profile, Some(&ledger), endpoint.as_ref()).await?;
-                let added = instance
-                    .add_scanned_address_vaults(&profile, Some(&scan), ledger.address())
-                    .await?;
-                (added, None)
-            } else {
-                let scan = scan_on(&instance, &profile, None, endpoint.as_ref()).await?;
-                let first = instance.standard_address(&profile, 0).await?;
-                let added = instance
-                    .add_scanned_address_vaults(&profile, Some(&scan), first)
-                    .await?;
-                let notes = recover_tornado(&instance, &profile, self.tornado_gap_limit).await;
-                (added, notes)
-            };
+        let keys = Keys::open(&instance, &profile).await?;
+        let added = if let Keys::Device(device) = &keys {
+            let ledger = device.account(0, profile.profile_index).await?;
+            let scan = scan_on(&instance, &profile, Some(&ledger), endpoint.as_ref()).await?;
+            instance
+                .add_scanned_address_vaults(&profile, Some(&scan), ledger.address())
+                .await?
+        } else {
+            let scan = scan_on(&instance, &profile, None, endpoint.as_ref()).await?;
+            let first = instance.standard_address(&profile, 0).await?;
+            instance
+                .add_scanned_address_vaults(&profile, Some(&scan), first)
+                .await?
+        };
+        let tornado_notes =
+            recover_tornado(&instance, &profile, &keys, self.tornado_gap_limit).await;
         RescanReport {
             profile: ProfileSummary::load(&instance, &profile).await?,
             added: added
@@ -590,12 +619,10 @@ impl ClearPendingArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
         let profile = self.profile.resolve(&instance, global.input()).await?;
-        ensure_phrase(&instance, &profile, NO_EXTERNAL_TORNADO).await?;
-        let phrase = crate::spend::mnemonic(&instance, &profile).await?;
         let endpoint = instance.rpc().await?;
-        let vault = crate::spend::open_vault(&instance, &profile, &phrase, endpoint).await?;
+        let notes = instance.open_tornado_notes(&profile, endpoint).await?;
         eprintln!("Syncing Tornado pools before clearing unmined reservations...");
-        let cleared = vault
+        let cleared = notes
             .clear_pending(self.nonce)
             .await?
             .into_iter()
@@ -776,36 +803,46 @@ impl ProfileArg {
 async fn recover_tornado(
     instance: &Instance,
     profile: &ProfileRecord,
+    keys: &Keys,
     gap_limit: Option<u64>,
 ) -> Option<u32> {
     let recovered: Result<u32, anyhow::Error> = async {
         let endpoint = instance.rpc().await?;
-        let phrase = crate::spend::mnemonic(instance, profile).await?;
-        let vault = crate::spend::open_vault(instance, profile, &phrase, endpoint).await?;
+        let vault = crate::spend::open_vault(instance, profile, keys, endpoint).await?;
         eprintln!("Recovering Tornado notes...");
-        let recovery =
-            vault.recover_chain_with_gap_and_progress(gap_limit, |index, total, pool| {
-                eprintln!("Syncing Tornado pool {index}/{total}: {pool}");
-            });
-        tokio::pin!(recovery);
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
-        heartbeat.tick().await;
-        let count = loop {
-            tokio::select! {
-                result = &mut recovery => break result?,
-                _ = heartbeat.tick() => eprintln!("Still recovering Tornado notes..."),
-            }
-        };
-        Ok(u32::try_from(count)?)
+        keys.confirm_on_device(&format!(
+            "1 note request per nonce, until {} nonces in a row are unused",
+            gap_limit.unwrap_or(DEFAULT_TORNADO_GAP_LIMIT)
+        ));
+        recover_chain(&vault, gap_limit).await
     }
     .await;
     match recovered {
         Ok(count) => Some(count),
         Err(error) => {
-            eprintln!("The Tornado scan failed: {error:#}");
+            eprintln!("The Tornado scan failed: {}", failure::describe(&error));
             None
         }
     }
+}
+
+async fn recover_chain<S: alloy_signer::Signer + Send + Sync>(
+    vault: &edw_core::vault::tornadocash::TornadoVault<S>,
+    gap_limit: Option<u64>,
+) -> Result<u32, anyhow::Error> {
+    let recovery = vault.recover_chain_with_gap_and_progress(gap_limit, |index, total, pool| {
+        eprintln!("Syncing Tornado pool {index}/{total}: {pool}");
+    });
+    tokio::pin!(recovery);
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
+    heartbeat.tick().await;
+    let count = loop {
+        tokio::select! {
+            result = &mut recovery => break result?,
+            _ = heartbeat.tick() => eprintln!("Still recovering Tornado notes..."),
+        }
+    };
+    Ok(u32::try_from(count)?)
 }
 
 fn tornado_count_line(count: u32) -> String {
@@ -836,7 +873,10 @@ async fn scan(
         Err(error) => Err(error),
     };
     scan.map_err(|error| {
-        eprintln!("The address scan failed, so only address 0 gets an address vault: {error:#}");
+        eprintln!(
+            "The address scan failed, so only address 0 gets an address vault: {}",
+            failure::describe(&error)
+        );
     })
     .ok()
 }
@@ -865,6 +905,56 @@ async fn scan_on(
             _ = heartbeat.tick() => eprintln!("Still scanning standard addresses..."),
         }
     }
+}
+
+/// Points the re-import of a stored seed at the `edw` command that reaches it at `profile_index`.
+fn stored_seed_hint(
+    error: anyhow::Error,
+    profiles: &[ProfileRecord],
+    profile_index: u32,
+) -> anyhow::Error {
+    let Some(InstanceError::Mnemonic(stored)) = error.downcast_ref::<InstanceError>() else {
+        return error;
+    };
+    let (MnemonicError::DuplicatePhrase { index }
+    | MnemonicError::DuplicateSigner { index }
+    | MnemonicError::DuplicateSeed { index }) = stored
+    else {
+        return error;
+    };
+    let mut holding: Vec<&ProfileRecord> = profiles
+        .iter()
+        .filter(|profile| profile.mnemonic_index == *index)
+        .collect();
+    holding.sort_by_key(|profile| (profile.profile_index != profile_index, profile.key()));
+    let Some(profile) = holding.first() else {
+        return error;
+    };
+    let selector = shell_selector(profile, profiles);
+    if profile.profile_index == profile_index {
+        anyhow::anyhow!(
+            "{}; it is profile `{}`, so to scan it again, run `edw profile rescan -p {selector}`",
+            failure::describe(&error),
+            profile.display_name()
+        )
+    } else if matches!(stored, MnemonicError::DuplicatePhrase { .. }) {
+        anyhow::anyhow!(
+            "{}; to add profile index {profile_index} on it, run `edw profile new --phrase-of {selector} --index {profile_index}`",
+            failure::describe(&error),
+        )
+    } else {
+        error
+    }
+}
+
+fn shell_selector(profile: &ProfileRecord, profiles: &[ProfileRecord]) -> String {
+    Some(selector_of(profile, profiles))
+        .filter(|selector| {
+            selector
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+        })
+        .unwrap_or_else(|| key_of(profile))
 }
 
 /// `explicit` when given, else a name typed at an interactive terminal. Validation is the
@@ -960,6 +1050,62 @@ fn shaped_like_key(name: &str) -> bool {
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_seed_points_at_rescan_on_its_profile() {
+        let profiles = [
+            ProfileRecord::new(0, 0, Some("phrase".to_string())),
+            ProfileRecord::new(1, 0, Some("my ledger".to_string())),
+            ProfileRecord::new(1, 2, Some("ledger".to_string())),
+        ];
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
+
+        let error = stored_seed_hint(stored.into(), &profiles, 2);
+
+        assert!(
+            error
+                .to_string()
+                .ends_with("run `edw profile rescan -p ledger`")
+        );
+    }
+
+    #[test]
+    fn a_stored_phrase_without_the_index_points_at_new_profile() {
+        let profiles = [ProfileRecord::new(0, 0, Some("phrase".to_string()))];
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicatePhrase { index: 0 });
+
+        let error = stored_seed_hint(stored.into(), &profiles, 3);
+
+        assert!(
+            error
+                .to_string()
+                .ends_with("run `edw profile new --phrase-of phrase --index 3`")
+        );
+    }
+
+    #[test]
+    fn a_stored_signer_without_the_index_gets_no_command() {
+        let profiles = [ProfileRecord::new(1, 0, Some("ledger".to_string()))];
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
+
+        let error = stored_seed_hint(stored.into(), &profiles, 3);
+
+        assert_eq!(error.to_string(), "this signer is already stored");
+    }
+
+    #[test]
+    fn a_profile_name_unsafe_in_a_shell_is_given_by_key() {
+        let profiles = [ProfileRecord::new(1, 0, Some("my ledger".to_string()))];
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
+
+        let error = stored_seed_hint(stored.into(), &profiles, 0);
+
+        assert!(
+            error
+                .to_string()
+                .ends_with("run `edw profile rescan -p 1/0`")
+        );
+    }
 
     #[test]
     fn creation_and_import_accept_opt_out_but_default_to_extended() {

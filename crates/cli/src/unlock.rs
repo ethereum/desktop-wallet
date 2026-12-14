@@ -142,7 +142,7 @@ impl UnlockArgs {
                 if global.non_interactive && session::can_hold() {
                     return Err(error.context("password accepted, but no session could be held"));
                 }
-                Some(format!("{error:#}"))
+                Some(failure::describe(&error))
             }
         };
         let held = session_error.is_none();
@@ -187,7 +187,10 @@ pub async fn prompt_unlock(data_dir: &DataDir, input: Input) -> Result<Instance,
     if session::can_hold()
         && let Err(error) = SessionFile::runtime().store(&session).await
     {
-        eprintln!("Password accepted, but a session could not be saved: {error:#}");
+        eprintln!(
+            "Password accepted, but a session could not be saved: {}",
+            failure::describe(&error)
+        );
     }
     Ok(instance)
 }
