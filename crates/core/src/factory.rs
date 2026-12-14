@@ -26,8 +26,6 @@ pub struct BuildContext {
     pub rng: SharedRng,
 }
 
-/// A cryptographic random source for everything built from one [`BuildContext`], so
-/// implementations draw from it instead of creating their own. Clones share one generator.
 #[derive(Clone)]
 pub struct SharedRng(Arc<Mutex<dyn CryptoRng + Send>>);
 
@@ -67,7 +65,6 @@ impl BuildContext {
         }
     }
 
-    /// Replaces the random source, for example with a seeded generator in tests.
     #[must_use]
     pub fn with_rng(mut self, rng: SharedRng) -> Self {
         self.rng = rng;
@@ -80,14 +77,12 @@ impl SharedRng {
         Self(Arc::new(Mutex::new(rng)))
     }
 
-    /// A panic while drawing leaves the generator usable, so a poisoned lock is recovered.
     fn generator(&self) -> MutexGuard<'_, dyn CryptoRng + Send + 'static> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Default for SharedRng {
-    /// A [`StdRng`] seeded from the operating system.
     fn default() -> Self {
         Self::new(rand::make_rng::<StdRng>())
     }
