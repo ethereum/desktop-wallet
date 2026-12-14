@@ -24,12 +24,49 @@ pub trait Database: Send + Sync {
     }
 
     async fn get(&self, key: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>, DatabaseError>;
-    async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError>;
-    async fn delete(&self, key: &[u8]) -> Result<(), DatabaseError>;
+
+    /// Applies `ops` in order as one atomic write. If it fails or the process stops partway,
+    /// either every operation takes effect or none does. A later operation on a key overrides
+    /// an earlier one.
+    async fn batch(&self, ops: Vec<BatchOp>) -> Result<(), DatabaseError>;
+
+    async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError> {
+        self.batch(vec![BatchOp::put(key, value)]).await
+    }
+
+    async fn delete(&self, key: &[u8]) -> Result<(), DatabaseError> {
+        self.batch(vec![BatchOp::delete(key)]).await
+    }
+}
+
+/// One write in a [`Database::batch`].
+pub enum BatchOp {
+    Put {
+        key: Vec<u8>,
+        value: Zeroizing<Vec<u8>>,
+    },
+    Delete {
+        key: Vec<u8>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum DatabaseError {
     #[error(transparent)]
     Other(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl BatchOp {
+    #[must_use]
+    pub fn put(key: &[u8], value: &[u8]) -> Self {
+        Self::Put {
+            key: key.to_vec(),
+            value: Zeroizing::new(value.to_vec()),
+        }
+    }
+
+    #[must_use]
+    pub fn delete(key: &[u8]) -> Self {
+        Self::Delete { key: key.to_vec() }
+    }
 }

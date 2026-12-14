@@ -15,7 +15,7 @@ use super::{
     db::{PoolDb, TornadoVaultDb},
 };
 use crate::{
-    database::{Database, DatabaseError, file::FileDatabase, memory::MemoryDatabase},
+    database::{BatchOp, Database, DatabaseError, file::FileDatabase, memory::MemoryDatabase},
     test_support::{TempDir, mocked_provider},
 };
 
@@ -75,14 +75,14 @@ impl Database for FailNoteWrite {
     async fn get(&self, key: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>, DatabaseError> {
         self.inner.get(key).await
     }
-    async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError> {
-        if key.ends_with(b"notes") && self.fail.swap(false, Ordering::SeqCst) {
+    async fn batch(&self, ops: Vec<BatchOp>) -> Result<(), DatabaseError> {
+        let writes_notes = ops
+            .iter()
+            .any(|op| matches!(op, BatchOp::Put { key, .. } if key.ends_with(b"notes")));
+        if writes_notes && self.fail.swap(false, Ordering::SeqCst) {
             return Err(DatabaseError::Other("injected note write failure".into()));
         }
-        self.inner.put(key, value).await
-    }
-    async fn delete(&self, key: &[u8]) -> Result<(), DatabaseError> {
-        self.inner.delete(key).await
+        self.inner.batch(ops).await
     }
 }
 

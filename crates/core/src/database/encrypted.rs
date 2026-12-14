@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
-use super::{Database, DatabaseError};
+use super::{BatchOp, Database, DatabaseError};
 
 /// Header and ciphertext format version. New slot kinds use [`StoredSlot::kind`], not a bump.
 const STORE_VERSION: u8 = 2;
@@ -367,15 +367,20 @@ impl Database for EncryptedDatabase {
         Ok(Some(self.open(key, &blob)?))
     }
 
-    async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError> {
-        let storage_key = self.storage_key(key)?;
-        let blob = self.seal(key, value)?;
-        self.db.put(&storage_key, &blob).await
-    }
-
-    async fn delete(&self, key: &[u8]) -> Result<(), DatabaseError> {
-        let storage_key = self.storage_key(key)?;
-        self.db.delete(&storage_key).await
+    async fn batch(&self, ops: Vec<BatchOp>) -> Result<(), DatabaseError> {
+        let sealed = ops
+            .into_iter()
+            .map(|op| match op {
+                BatchOp::Put { key, value } => Ok(BatchOp::Put {
+                    key: self.storage_key(&key)?,
+                    value: Zeroizing::new(self.seal(&key, &value)?),
+                }),
+                BatchOp::Delete { key } => Ok(BatchOp::Delete {
+                    key: self.storage_key(&key)?,
+                }),
+            })
+            .collect::<Result<Vec<_>, EncryptedDatabaseError>>()?;
+        self.db.batch(sealed).await
     }
 }
 
@@ -569,6 +574,32 @@ mod tests {
 
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[tokio::test]
+    async fn batch_seals_every_record() {
+        let backend = memory();
+        let store = create(&backend).await;
+
+        store
+            .batch(vec![
+                BatchOp::put(b"first", b"first secret value"),
+                BatchOp::put(b"second", b"second secret value"),
+            ])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            &*store.get(b"first").await.unwrap().unwrap(),
+            b"first secret value"
+        );
+        assert_eq!(
+            &*store.get(b"second").await.unwrap().unwrap(),
+            b"second secret value"
+        );
+        for (_, blob) in record_blobs(&backend).await {
+            assert!(!contains(&blob, b"secret value"));
+        }
     }
 
     #[tokio::test]
