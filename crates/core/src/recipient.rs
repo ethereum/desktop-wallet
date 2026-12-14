@@ -11,10 +11,13 @@ use std::{
 };
 
 use alloy_ens::{EnsError, ProviderEnsExt, UNIVERSAL_RESOLVER_ADDRESS};
-use alloy_primitives::{Address, Bytes};
+use alloy_primitives::{Address, Bytes, hex::encode};
 use alloy_provider::{CcipReadClient, CcipReadGateway, CcipReadGatewayError, CcipReadRequest};
+use kohaku_stealth::scheme3::{MetaAddress, SchemeId3, StealthScheme};
 
 use crate::network::NetworkEndpoint;
+
+const META_ADDRESS_PREFIX: &str = "st:eth:0x";
 
 /// An address, or an ENS name still to be resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,8 +219,20 @@ fn normalized_name(text: &str) -> Result<String, RecipientError> {
     }
 }
 
+/// `meta_address` formatted as `st:eth:0x` followed by its hex.
+#[must_use]
+pub fn encode_meta_address_scheme_3(meta_address: &MetaAddress) -> String {
+    format!(
+        "{META_ADDRESS_PREFIX}{}",
+        encode(SchemeId3::meta_to_bytes(meta_address)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    use alloy_primitives::hex;
+    use kohaku_stealth::scheme3::Account;
+
     use super::*;
 
     const CHECKSUMMED: &str = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
@@ -305,6 +320,20 @@ mod tests {
             .resolve(crate::test_support::mocked_provider(&asserter).as_ref())
             .await;
         assert!(matches!(resolved, Err(RecipientError::NoEns)));
+    }
+
+    #[test]
+    fn encode_meta_address_scheme_3_is_prefix_then_meta_address_hex() {
+        let account = Account::from_secret(&[1; 32]).unwrap();
+        let meta_address = account.meta_address();
+
+        let encoded_meta_address = encode_meta_address_scheme_3(meta_address);
+
+        let encoded_meta_address_hex = encoded_meta_address.strip_prefix("st:eth:0x").unwrap();
+        assert_eq!(
+            hex::decode(encoded_meta_address_hex).unwrap(),
+            SchemeId3::meta_to_bytes(meta_address)
+        );
     }
 
     #[test]

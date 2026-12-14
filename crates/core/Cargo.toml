@@ -28,6 +28,7 @@ hkdf = { workspace = true }
 sha2 = { workspace = true }
 zeroize = { workspace = true }
 rand = { workspace = true }
+kohaku-stealth = { workspace = true }
 kohaku-tornadocash = { workspace = true }
 kohaku-tornadocash-circuit = { workspace = true }
 kohaku-tornadocash-keychain = { workspace = true }
