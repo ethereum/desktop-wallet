@@ -154,7 +154,7 @@ impl Mnemonic {
         ))
     }
 
-    /// Stealth scheme 3 secret at `m/44'/60'/<profileIndex>'/5564'/3'/0`.
+    /// Stealth scheme 3 secret at `m/44'/60'/<profileIndex>'/5564'/3'/0'`.
     ///
     /// `profile_index` defaults to `0` when omitted (`None`).
     pub fn stealth_secret_scheme_3(
@@ -163,13 +163,13 @@ impl Mnemonic {
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicError> {
         let profile_index = profile_index.into().unwrap_or(0);
         let key = self.derive(&format!(
-            "m/44'/{coin}'/{profile_index}'/5564'/3'/0",
+            "m/44'/{coin}'/{profile_index}'/5564'/3'/0'",
             coin = 60
         ))?;
         Ok(Zeroizing::new(key.to_bytes().into()))
     }
 
-    /// Stealth scheme 3 meta address from the secret at `m/44'/60'/<profileIndex>'/5564'/3'/0`.
+    /// Stealth scheme 3 meta address from the secret at `m/44'/60'/<profileIndex>'/5564'/3'/0'`.
     pub fn stealth_meta_address_scheme_3(
         &self,
         profile_index: u32,
@@ -306,9 +306,9 @@ mod tests {
 
     #[test]
     fn stealth_secret_scheme_3_matches_cast_derivation() {
-        // cast wallet private-key "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about" "m/44'/60'/0'/5564'/3'/0"
+        // cast wallet private-key "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about" "m/44'/60'/0'/5564'/3'/0'"
         let expected_secret = hex::decode_to_array::<_, 32>(
-            "a6826596b7a7f79bf351bd05e80a380334fc271e2db273ea33797435bc6d4035",
+            "025435e94347f151d7157011238f3c310023b4bc6698464cf84edbf8936923af",
         )
         .unwrap();
 

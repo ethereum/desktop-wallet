@@ -7,14 +7,18 @@ use edw_core::{
         Erc20Asset, NATIVE_DECIMALS, erc20_balance, format_amount, parse_amount, simulate_transfer,
         transfer_call,
     },
-    broadcast::{PreparedTransaction, prepare_call, submit_prepared},
+    broadcast::{PreparedTransaction, prepare_call, submit_prepared, submit_user_operation},
     call::Call,
     external_signer::ExternalSignerRecord,
     instance::Instance,
     network::NetworkEndpoint,
     profile::ProfileRecord,
-    recipient::{Recipient, RecipientError, ResolvedRecipient},
+    recipient::{
+        META_ADDRESS_PREFIX, Recipient, RecipientError, ResolvedRecipient,
+        decode_meta_stealth_address_scheme_3,
+    },
     signer::Signer,
+    stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
     vault::{
         address::db::DerivedAddress,
         tornadocash::{TornadoNote, UserOpError, cover_notes, format_eth},
@@ -31,8 +35,8 @@ use crate::{
     report::Report,
     spend::{
         Consent, Keys, ShieldedWithdrawal, account_at, account_by_address, confirm, connect_signer,
-        declined, ensure_paymaster, first_bundler, keep_fresh, measured, mnemonic, note_eth,
-        open_vault, parse_address, quote_shielded, spend_requests,
+        declined, ensure_paymaster, ensure_phrase, first_bundler, keep_fresh, measured, mnemonic,
+        note_eth, open_vault, parse_address, quote_shielded, spend_requests,
     },
     unshield::{NoteLine, note_lines},
 };
@@ -45,9 +49,12 @@ pub struct TransferArgs {
     /// Tornado notes.
     #[arg(long)]
     from: Option<String>,
-    /// An address, or an ENS name.
+    /// An address, an ENS name, or a stealth meta address.
     #[arg(long)]
     to: Option<String>,
+    /// Transfer to a stealth address via querying the meta stealth address that `--to` is the registrant for.
+    #[arg(long)]
+    stealth: bool,
     /// In the asset's own units, for example `1.5`.
     #[arg(long)]
     amount: Option<String>,
@@ -125,6 +132,7 @@ struct Plan<'a> {
     asset: Asset,
     amount: U256,
     to: ResolvedRecipient,
+    announce_call: Option<Call>,
 }
 
 impl Report for TransferReport {
@@ -269,16 +277,38 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
     if amount.is_zero() {
         return Err(failure::usage("amount must be greater than zero"));
     }
-    let to: Recipient = required(
+    let to = required(
         args.to.as_deref(),
         input,
         "--to",
-        "To (address or ENS name): ",
-    )?
-    .parse()
-    .map_err(|error: RecipientError| failure::usage(error.to_string()))?;
+        "To (address, ENS name, or stealth meta address): ",
+    )?;
+    let to_is_meta_address = to.starts_with(META_ADDRESS_PREFIX);
+    let stealth = args.stealth || to_is_meta_address;
     let endpoint = instance.rpc().await?;
-    let to = to.resolve(endpoint.as_ref()).await?;
+    let mut announce_call = None;
+    let to = if stealth {
+        if tornado {
+            return Err(failure::usage(
+                "a private send must come from an account index or address, not Tornado",
+            ));
+        }
+        ensure_phrase(
+            &instance,
+            &profile,
+            "and sending to a stealth address is not implemented yet",
+        )
+        .await?;
+        let (stealth_recipient, stealth_announce_call) =
+            generate_stealth_address_and_announcement(&instance, endpoint.as_ref(), &to).await?;
+        announce_call = Some(stealth_announce_call);
+        stealth_recipient
+    } else {
+        let recipient: Recipient = to
+            .parse()
+            .map_err(|error: RecipientError| failure::usage(error.to_string()))?;
+        recipient.resolve(endpoint.as_ref()).await?
+    };
     let plan = Plan {
         global,
         args,
@@ -289,12 +319,50 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
         asset,
         amount,
         to,
+        announce_call,
     };
     if tornado {
         return from_tornado(&plan).await;
     }
     let source = source(&plan, external, &from).await?;
     from_account(&plan, source).await
+}
+
+/// A new stealth address for `to`, and the call that announces it.
+///
+/// `to` is a stealth meta address, or an address or ENS name with a registered one.
+async fn generate_stealth_address_and_announcement(
+    instance: &Instance,
+    endpoint: &dyn NetworkEndpoint,
+    to: &str,
+) -> Result<(ResolvedRecipient, Call), anyhow::Error> {
+    let deployment = deployment(instance.network()).ok_or_else(|| {
+        failure::usage(format!(
+            "{} has no known stealth registry",
+            instance.network().id
+        ))
+    })?;
+    let to_is_meta_address = to.starts_with(META_ADDRESS_PREFIX);
+    let mut name = None;
+    let meta_address = if to_is_meta_address {
+        decode_meta_stealth_address_scheme_3(to)
+            .map_err(|error| failure::usage(error.to_string()))?
+    } else {
+        let registrant: Recipient = to
+            .parse()
+            .map_err(|error: RecipientError| failure::usage(error.to_string()))?;
+        let registrant = registrant.resolve(endpoint).await?;
+        let registered_meta_address =
+            get_registered_meta_address(endpoint, &deployment, registrant.address).await?;
+        name = registrant.name;
+        registered_meta_address
+    };
+    let announcement = new_announcement(&meta_address)?;
+    let to = ResolvedRecipient {
+        name,
+        address: Address::from(announcement.stealth_address),
+    };
+    Ok((to, announce_call(&deployment, &announcement)))
 }
 
 async fn source(
@@ -475,6 +543,9 @@ async fn from_account(plan: &Plan<'_>, source: Source) -> Result<(), anyhow::Err
             format_eth(call.value - balance)
         );
     }
+    if let Some(announce_call) = &plan.announce_call {
+        return from_account_batched(plan, index, address, &[announce_call.clone(), call]).await;
+    }
     let prepared = prepare_call(endpoint, address, &call).await?;
     let needed = call.value + prepared.max_fee();
     if balance < needed {
@@ -525,6 +596,49 @@ async fn from_account(plan: &Plan<'_>, source: Source) -> Result<(), anyhow::Err
     };
     report.fee = Some(format_eth(included.fee));
     report.transaction = Some(included.hash.to_string());
+    report.emit(plan.global.mode())
+}
+
+/// Sends `calls`, which announce the new stealth address `plan.to` and pay it, as one user
+/// operation from `address`.
+async fn from_account_batched(
+    plan: &Plan<'_>,
+    index: u32,
+    address: Address,
+    calls: &[Call],
+) -> Result<(), anyhow::Error> {
+    let bundler_urls = plan.instance.bundler_urls().await?;
+    let bundler = first_bundler(&bundler_urls)?;
+    let mut report = plan.report(address.to_string(), Some(index));
+    report.bundler = Some(bundler.clone());
+    if plan.args.dry_run {
+        return report.emit(plan.global.mode());
+    }
+    let summary = format!(
+        "Transfer {} {} from {} ({}) to new stealth address {}.\nOne user operation announces the stealth address and pays it. It installs the 7702 delegation when the account does not already have it.\nThe sending address is public. Gas is paid by that same account.\nBundler {}.",
+        plan.asset.format(plan.amount),
+        plan.asset.symbol(),
+        index,
+        address,
+        plan.to,
+        bundler,
+    );
+    if !confirm(plan.input, &plan.args.consent, &summary)? {
+        declined();
+        return Ok(());
+    }
+    let phrase = mnemonic(plan.instance, plan.profile).await?;
+    let signer = account_at(&phrase, plan.profile.profile_index, index)?.signer;
+    let submitted = submit_user_operation(
+        plan.endpoint.as_ref(),
+        signer.as_ref(),
+        calls,
+        &bundler_urls,
+    )
+    .await?;
+    report.bundler = submitted.bundler.or(Some(bundler));
+    report.user_operation = Some(submitted.hash);
+    report.transaction = Some(submitted.transaction);
     report.emit(plan.global.mode())
 }
 

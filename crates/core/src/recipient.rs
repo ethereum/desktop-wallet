@@ -11,13 +11,16 @@ use std::{
 };
 
 use alloy_ens::{EnsError, ProviderEnsExt, UNIVERSAL_RESOLVER_ADDRESS};
-use alloy_primitives::{Address, Bytes, hex::encode};
+use alloy_primitives::{
+    Address, Bytes,
+    hex::{decode, encode},
+};
 use alloy_provider::{CcipReadClient, CcipReadGateway, CcipReadGatewayError, CcipReadRequest};
 use kohaku_stealth::scheme3::{MetaAddress, SchemeId3, StealthScheme};
 
 use crate::network::NetworkEndpoint;
 
-const META_ADDRESS_PREFIX: &str = "st:eth:0x";
+pub const META_ADDRESS_PREFIX: &str = "st:eth:0x";
 
 /// An address, or an ENS name still to be resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +68,8 @@ pub enum RecipientError {
     Network(#[from] crate::network::NetworkEndpointError),
     #[error("resolving {name}: {source}")]
     Ens { name: String, source: Box<EnsError> },
+    #[error("`{0}` could not be decoded")]
+    MetaAddress(String),
 }
 
 #[async_trait::async_trait]
@@ -221,11 +226,26 @@ fn normalized_name(text: &str) -> Result<String, RecipientError> {
 
 /// `meta_address` formatted as `st:eth:0x` followed by its hex.
 #[must_use]
-pub fn encode_meta_address_scheme_3(meta_address: &MetaAddress) -> String {
+pub fn encode_meta_stealth_address_scheme_3(meta_address: &MetaAddress) -> String {
     format!(
         "{META_ADDRESS_PREFIX}{}",
         encode(SchemeId3::meta_to_bytes(meta_address)),
     )
+}
+
+/// Decodes `{st:eth:0x}meta_address_hex` decoded into `MetaAddress`.
+///
+/// # Errors
+/// [`RecipientError::MetaAddress`] when there was an error decoding the meta stealth address.
+pub fn decode_meta_stealth_address_scheme_3(
+    encoded_meta_address: &str,
+) -> Result<MetaAddress, RecipientError> {
+    let invalid = || RecipientError::MetaAddress(encoded_meta_address.to_string());
+    let meta_address_hex = encoded_meta_address
+        .strip_prefix(META_ADDRESS_PREFIX)
+        .ok_or_else(invalid)?;
+    let decoded_meta_address = decode(meta_address_hex).map_err(|_| invalid())?;
+    SchemeId3::meta_from_bytes(&decoded_meta_address).ok_or_else(invalid)
 }
 
 #[cfg(test)]
@@ -323,17 +343,67 @@ mod tests {
     }
 
     #[test]
-    fn encode_meta_address_scheme_3_is_prefix_then_meta_address_hex() {
+    fn encode_meta_stealth_address_scheme_3_is_prefix_then_meta_address_hex() {
         let account = Account::from_secret(&[1; 32]).unwrap();
         let meta_address = account.meta_address();
 
-        let encoded_meta_address = encode_meta_address_scheme_3(meta_address);
+        let encoded_meta_address = encode_meta_stealth_address_scheme_3(meta_address);
 
         let encoded_meta_address_hex = encoded_meta_address.strip_prefix("st:eth:0x").unwrap();
         assert_eq!(
             hex::decode(encoded_meta_address_hex).unwrap(),
             SchemeId3::meta_to_bytes(meta_address)
         );
+    }
+
+    #[test]
+    fn decode_meta_stealth_address_scheme_3_returns_the_encoded_meta_address() {
+        let account = Account::from_secret(&[1; 32]).unwrap();
+        let encoded_meta_address = encode_meta_stealth_address_scheme_3(account.meta_address());
+
+        let meta_address = decode_meta_stealth_address_scheme_3(&encoded_meta_address).unwrap();
+
+        assert_eq!(
+            SchemeId3::meta_to_bytes(&meta_address),
+            SchemeId3::meta_to_bytes(account.meta_address())
+        );
+    }
+
+    #[test]
+    fn decode_meta_stealth_address_scheme_3_returns_error_without_prefix() {
+        let account = Account::from_secret(&[1; 32]).unwrap();
+        let meta_address_hex = encode(SchemeId3::meta_to_bytes(account.meta_address()));
+
+        let meta_address_result = decode_meta_stealth_address_scheme_3(&meta_address_hex);
+
+        assert!(matches!(
+            meta_address_result,
+            Err(RecipientError::MetaAddress(text)) if text == meta_address_hex
+        ));
+    }
+
+    #[test]
+    fn decode_meta_stealth_address_scheme_3_returns_error_for_invalid_hex() {
+        let encoded_meta_address = "st:eth:0xzz";
+
+        let meta_address_result = decode_meta_stealth_address_scheme_3(encoded_meta_address);
+
+        assert!(matches!(
+            meta_address_result,
+            Err(RecipientError::MetaAddress(text)) if text == encoded_meta_address
+        ));
+    }
+
+    #[test]
+    fn decode_meta_stealth_address_scheme_3_returns_error_for_wrong_length() {
+        let encoded_meta_address = "st:eth:0x1234";
+
+        let meta_address_result = decode_meta_stealth_address_scheme_3(encoded_meta_address);
+
+        assert!(matches!(
+            meta_address_result,
+            Err(RecipientError::MetaAddress(text)) if text == encoded_meta_address
+        ));
     }
 
     #[test]

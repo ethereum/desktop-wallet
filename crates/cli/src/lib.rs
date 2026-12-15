@@ -17,6 +17,7 @@ mod global_args;
 mod input;
 mod network;
 mod profile;
+mod register_stealth;
 mod report;
 mod secret_file;
 mod session;
@@ -64,6 +65,8 @@ enum Command {
     Unshield(unshield::UnshieldArgs),
     /// Sends ETH or a tracked ERC-20 from an account, or ETH from Tornado Cash.
     Transfer(transfer::TransferArgs),
+    /// Publishes the profile's stealth meta address in the registry against the registrant address.
+    RegisterStealth(register_stealth::RegisterStealthArgs),
 }
 
 impl Cli {
@@ -108,6 +111,7 @@ impl Cli {
             Command::Shield(args) => shield::run(&self.global, args).await,
             Command::Unshield(args) => unshield::run(&self.global, args).await,
             Command::Transfer(args) => transfer::run(&self.global, args).await,
+            Command::RegisterStealth(args) => register_stealth::run(&self.global, args).await,
         }
     }
 }
