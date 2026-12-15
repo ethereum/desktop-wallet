@@ -21,6 +21,7 @@ edw network bundler remove --url <url> # removes a URL. Refuses to remove the la
 edw profile list # lists all configured profiles
 edw profile new [--name NAME] [--new-phrase | --phrase-of PROFILE] # creates a new profile; on a new phrase, with an address vault for its first address, else like import
 edw profile import [--name NAME] [--phrase-file PATH | --ledger] # imports a profile from a mnemonic, with an address vault for each address up to the last used one (or the first, if none is used or the scan fails). With --ledger, from a connected Ledger instead: its addresses are read from the device without a prompt. The device must run EDW Signer, the wallet's build of the Ledger Ethereum app
+edw profile import --wedgie --safe ADDRESS [--name NAME] # experimental, in an edw built with `--features wedgie`: imports a Safe whose only owner, at threshold 1, is the owner contract of a connected wedgie running PQ Safe Signer v21. The owner contract needs both the device's leanSPHINCS signature and its secure chip's P-256 signature, and its address is worked out from the device's public keys, never read from the device or a chain. The Safe must exist; edw does not deploy it. Its contracts are not audited: keep small amounts only
 edw profile rescan [-p PROFILE] # scans a profile's addresses again and adds an address vault for each one it is missing. For a hardware wallet profile, the addresses come from the device, as for `import --ledger`
 edw profile rename <new-name> [-p PROFILE] # sets a profile's name, or clears it with `-`
 edw profile reveal-phrase [-p PROFILE] # shows a profile's recovery phrase, at a terminal only
@@ -33,6 +34,7 @@ edw receive [--peek] [-p PROFILE] # the next unused standard address
 edw receive --stealth [-p PROFILE] # the profile's scheme 3 stealth meta address
 edw register-stealth [--from <index|address>] [--dry-run] [-p PROFILE] [--yes] # publishes the profile's stealth meta address against a registrant address
 edw transfer [--from <index|address>] [--to <address|ENS name|meta address>] [--stealth] [--amount <amount>] [--asset <symbol|address>] [--dry-run] [-p PROFILE] [--yes]
+edw transfer --gas-from PROFILE [--gas-index INDEX] [--to <address|ENS name>] [--amount <amount>] [--asset <symbol|address>] [--dry-run] [-p PROFILE] [--yes] # from a wedgie profile's Safe: the wedgie approves the Safe transaction with a press, then account INDEX (default 0) of PROFILE, on a recovery phrase or a Ledger, sends `execTransaction` and pays its gas. That account appears onchain next to the Safe. The call is simulated before anything is sent, so an approval the Safe would refuse costs no gas
 ```
 
 ## Profiles and unlocking
@@ -55,7 +57,7 @@ EDW Signer signs a delegation only to `Simple7702Account` at `0x4Cd241E8d1510e30
 
 ## Receive
 
-`receive` prints the next standard address that this profile has not handed out and that has no nonce, code, or ETH, then stores it. For a hardware wallet profile, the addresses are read from the device without a prompt. `--peek` prints the same address and writes nothing.
+`receive` prints the next standard address that this profile has not handed out and that has no nonce, code, or ETH, then stores it. For a hardware wallet profile, the addresses are read from the device without a prompt. For a wedgie profile it prints the Safe's address, the same every time. `--peek` prints the same address and writes nothing.
 
 `receive --stealth` prints the profile's ERC-8441 stealth meta address as `st:eth:0x` followed by its hex. A sender uses this material to generate a new stealth address to send funds to.
 

@@ -7,6 +7,10 @@ edition = "2024"
 name = "edw"
 path = "src/main.rs"
 
+[features]
+# A wedgie running PQ Safe Signer as a Safe owner. Experimental: its contracts are not audited.
+wedgie = ["edw-cli/wedgie"]
+
 [dependencies]
 tracing = { workspace = true }
 thiserror = { workspace = true }

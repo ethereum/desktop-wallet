@@ -3,6 +3,10 @@ name = "edw-cli"
 version = "0.0.1"
 edition = "2024"
 
+[features]
+# A wedgie running PQ Safe Signer as a Safe owner. Experimental: its contracts are not audited.
+wedgie = ["edw-core/wedgie"]
+
 [dependencies]
 clap = { version = "4.6.6", features = ["derive", "env"] }
 

@@ -10,6 +10,7 @@ use crate::{
         Signer,
         ledger::{LedgerAccountError, LedgerDevice},
     },
+    wedgie::WedgieKeys,
 };
 
 pub mod db;
@@ -60,6 +61,8 @@ pub struct ExternalSignerRecord {
 pub enum ExternalSigner {
     /// A Ledger running EDW Signer, identified by its address at `m/44'/60'/0'/0/0`.
     Ledger { identity: Address },
+    /// A wedgie running PQ Safe Signer, the sole owner of `safe` through its two keys.
+    Wedgie { keys: WedgieKeys, safe: Address },
 }
 
 /// A connected [`ExternalSigner`], by what its keys can do.
@@ -83,6 +86,7 @@ impl ExternalSigner {
     pub const fn seed_identity(&self) -> Option<Address> {
         match self {
             Self::Ledger { identity } => Some(*identity),
+            Self::Wedgie { .. } => None,
         }
     }
 }
@@ -103,6 +107,31 @@ impl ExternalSignerRecord {
                 }
                 Ok(ExternalSignerDevice::Seed(Box::new(device)))
             }
+            ExternalSigner::Wedgie { .. } => Err(LedgerAccountError::NotLedger.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy_primitives::hex;
+
+    use super::*;
+
+    /// A Ledger record as keyrings written before the wedgie variant store it.
+    #[test]
+    fn a_stored_ledger_record_still_decodes() {
+        let stored = hex!("0300141111111111111111111111111111111111111111");
+        let record = ExternalSignerRecord {
+            index: 3,
+            signer: ExternalSigner::Ledger {
+                identity: Address::repeat_byte(0x11),
+            },
+        };
+
+        assert_eq!(
+            postcard::from_bytes::<ExternalSignerRecord>(&stored).unwrap(),
+            record
+        );
     }
 }

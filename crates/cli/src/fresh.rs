@@ -1,7 +1,10 @@
 use std::fmt;
 
 use clap::Args;
-use edw_core::recipient::encode_meta_stealth_address_scheme_3;
+use edw_core::{
+    external_signer::{ExternalSigner, ExternalSignerRecord},
+    recipient::encode_meta_stealth_address_scheme_3,
+};
 use serde::Serialize;
 
 use crate::{
@@ -34,6 +37,23 @@ struct FreshReport {
 #[derive(Serialize)]
 struct StealthReceiveReport {
     meta_address: String,
+}
+
+/// A Safe has one address, so a wedgie profile receives there every time.
+#[derive(Serialize)]
+struct SafeReceiveReport {
+    safe: String,
+}
+
+impl Report for SafeReceiveReport {
+    const KIND: &'static str = "edw/receive-safe";
+    const VERSION: u32 = 1;
+}
+
+impl fmt::Display for SafeReceiveReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.safe)
+    }
 }
 
 impl Report for FreshReport {
@@ -81,8 +101,19 @@ pub async fn run(global: &GlobalArgs, args: &ReceiveArgs) -> Result<(), anyhow::
         }
         .emit(global.mode());
     }
+    let external = instance.external_signer(&profile).await?;
+    if let Some(ExternalSignerRecord {
+        signer: ExternalSigner::Wedgie { safe, .. },
+        ..
+    }) = external
+    {
+        return SafeReceiveReport {
+            safe: safe.to_string(),
+        }
+        .emit(global.mode());
+    }
     let endpoint = instance.rpc().await?;
-    let fresh = if let Some(external) = instance.external_signer(&profile).await? {
+    let fresh = if let Some(external) = external {
         let device = &connect_seed_device(&external).await?;
         eprintln!("Looking for a fresh address...");
         instance

@@ -30,7 +30,7 @@ cache:{protocol} / cursor             # last indexed block
 
 The keyring holds recovery phrases and external signers, indexed by `m` in one sequence.
 Keys are derived from a phrase on use and never stored.
-An external signer keeps its keys: a Ledger is stored as its address at `m/44'/60'/0'/0/0`, which identifies the device, and signs on it.
+An external signer keeps its keys: a Ledger is stored as its address at `m/44'/60'/0'/0/0`, which identifies the device, and signs on it. A wedgie running PQ Safe Signer is stored as its leanSPHINCS and P-256 public keys and the Safe it owns; the owner contract's address is worked out from the keys each time. Postcard stores each signer's variant by position, so new kinds of signer are appended, never reordered.
 
 ## Profiles
 

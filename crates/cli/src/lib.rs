@@ -24,6 +24,7 @@ mod session;
 mod spend;
 mod transfer;
 mod unlock;
+mod wedgie;
 
 #[derive(Parser)]
 #[command(name = "edw", about = "Ethereum Desktop Wallet CLI")]
