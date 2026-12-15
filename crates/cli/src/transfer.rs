@@ -615,7 +615,7 @@ async fn from_account_batched(
         return report.emit(plan.global.mode());
     }
     let summary = format!(
-        "Transfer {} {} from {} ({}) to new stealth address {}.\nOne user operation announces the stealth address and pays it. It installs the 7702 delegation when the account does not already have it.\nThe sending address is public. Gas is paid by that same account.\nBundler {}.",
+        "Transfer {} {} from {} ({}) to new stealth address {}.\nOne user operation announces and pays it.\nIt installs the 7702 delegation if missing.\nBundler {}.",
         plan.asset.format(plan.amount),
         plan.asset.symbol(),
         index,

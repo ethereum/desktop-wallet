@@ -114,10 +114,8 @@ pub async fn run(global: &GlobalArgs, args: &RegisterStealthArgs) -> Result<(), 
         return report.emit(global.mode());
     }
     let summary = format!(
-        "Register this profile's stealth meta address against {} ({}).\nAnyone who knows that address, or its ENS name, can then pay this profile. The registration is public.\nGas, up to {} ETH, is paid by that same account.",
-        account.index,
-        account.address,
-        format_eth(prepared_transaction.max_fee())
+        "Register this profile's stealth meta address against {} ({}).\nThe registration is public.",
+        account.index, account.address
     );
     if !confirm(input, &args.consent, &summary)? {
         declined();
