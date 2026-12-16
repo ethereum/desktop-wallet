@@ -19,9 +19,6 @@ pub enum Command {
     Bundler(bundler::Command),
     /// The pool indexer: its URL, and whether it is on. Shows it without a subcommand.
     Indexer(indexer::IndexerArgs),
-    /// View network status, latest reported block-height, etc
-    #[command(hide = true)]
-    Status,
 }
 
 impl Command {
@@ -31,7 +28,6 @@ impl Command {
             Command::Rpc(command) => command.run(global).await,
             Command::Bundler(command) => command.run(global).await,
             Command::Indexer(args) => args.run(global).await,
-            Command::Status => anyhow::bail!("network status is not implemented"),
         }
     }
 }
