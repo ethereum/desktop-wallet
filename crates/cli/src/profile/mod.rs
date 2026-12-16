@@ -9,15 +9,12 @@ use alloy_primitives::Address;
 use anyhow::Context;
 use clap::{ArgGroup, Args, Subcommand};
 use edw_core::{
-    external_signer::ExternalSigner,
+    external_signer::{ExternalSigner, SeedDevice},
     instance::{Instance, InstanceError},
     mnemonic::{MnemonicError, scan::EoaScan},
     network::NetworkEndpoint,
     profile::ProfileRecord,
-    signer::{
-        Signer,
-        ledger::{LedgerAccount, LedgerDevice},
-    },
+    signer::ledger::LedgerDevice,
 };
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -519,7 +516,7 @@ impl ImportArgs {
         eprintln!("Connecting to the Ledger...");
         let device = LedgerDevice::connect().await?;
         let identity = device.identity().await?;
-        let ledger = device.account(0, self.index).await?;
+        let first = device.standard_address(0, self.index).await?;
         eprintln!(
             "Each Tornado note's secret comes from a Ledger signature, which reaches this \
              computer whenever the note is shielded, spent, or recovered. Anyone who obtains a \
@@ -529,13 +526,13 @@ impl ImportArgs {
             .import_external_profile(ExternalSigner::Ledger { identity }, self.index, name)
             .await?;
         self.apply_pool_choice(instance, &profile).await?;
-        let scan = scan(instance, &profile, Some(&ledger)).await;
+        let scan = scan(instance, &profile, Some(&device)).await;
         let added = instance
-            .add_scanned_address_vaults(&profile, scan.as_ref(), ledger.address())
+            .add_scanned_address_vaults(&profile, scan.as_ref(), first)
             .await?;
         Ok(Imported {
             profile,
-            keys: Keys::Device(device),
+            keys: Keys::Device(Box::new(device)),
             next_unused: scan.map(|scan| scan.next_unused),
             added,
         })
@@ -586,10 +583,16 @@ impl RescanArgs {
         let endpoint = instance.rpc().await?;
         let keys = Keys::open(&instance, &profile).await?;
         let added = if let Keys::Device(device) = &keys {
-            let ledger = device.account(0, profile.profile_index).await?;
-            let scan = scan_on(&instance, &profile, Some(&ledger), endpoint.as_ref()).await?;
+            let scan = scan_on(
+                &instance,
+                &profile,
+                Some(device.as_ref()),
+                endpoint.as_ref(),
+            )
+            .await?;
+            let first = device.standard_address(0, profile.profile_index).await?;
             instance
-                .add_scanned_address_vaults(&profile, Some(&scan), ledger.address())
+                .add_scanned_address_vaults(&profile, Some(&scan), first)
                 .await?
         } else {
             let scan = scan_on(&instance, &profile, None, endpoint.as_ref()).await?;
@@ -860,16 +863,16 @@ fn write_tornado_count(f: &mut fmt::Formatter<'_>, count: Option<u32>) -> fmt::R
     }
 }
 
-/// Scans `profile`'s addresses, read from `ledger` when given, or `None` if the scan fails.
+/// Scans `profile`'s addresses, read from `device` when given, or `None` if the scan fails.
 ///
 /// On failure, warns on stderr that only address 0 gets an address vault.
 async fn scan(
     instance: &Instance,
     profile: &ProfileRecord,
-    ledger: Option<&LedgerAccount>,
+    device: Option<&dyn SeedDevice>,
 ) -> Option<EoaScan> {
     let scan = match instance.rpc().await.map_err(anyhow::Error::from) {
-        Ok(endpoint) => scan_on(instance, profile, ledger, endpoint.as_ref()).await,
+        Ok(endpoint) => scan_on(instance, profile, device, endpoint.as_ref()).await,
         Err(error) => Err(error),
     };
     scan.map_err(|error| {
@@ -884,13 +887,13 @@ async fn scan(
 async fn scan_on(
     instance: &Instance,
     profile: &ProfileRecord,
-    ledger: Option<&LedgerAccount>,
+    device: Option<&dyn SeedDevice>,
     endpoint: &dyn NetworkEndpoint,
 ) -> Result<EoaScan, anyhow::Error> {
     eprintln!("Scanning standard addresses...");
     let scanning = async {
-        match ledger {
-            Some(ledger) => Ok(ledger
+        match device {
+            Some(device) => Ok(device
                 .scan_standard_eoas(profile.profile_index, endpoint)
                 .await?),
             None => Ok(instance.scan_profile(profile, endpoint).await?),

@@ -8,17 +8,12 @@ use edw_core::{
     broadcast::submit_call,
     bundler::{BundlerList, Url},
     call::Call,
-    external_signer::ExternalSignerRecord,
+    external_signer::{ExternalSignerDevice, ExternalSignerRecord, SeedDevice},
     instance::{FreshAddress, Instance},
     mnemonic::Mnemonic,
     network::NetworkEndpoint,
     profile::ProfileRecord,
-    signer::{
-        Signer,
-        ledger::{LedgerAccount, LedgerDevice},
-        note::NoteSigner,
-        simple::SimpleSigner,
-    },
+    signer::{Signer, note::NoteSigner, simple::SimpleSigner},
     vault::tornadocash::{
         Asset, IncludedWithdrawal, PaymasterWithdrawal, PaymasterWithdrawalRequest,
         QuotedWithdrawal, SUPPORTED_ASSETS, TornadoNote, TornadoVault, WithdrawalCost,
@@ -42,7 +37,7 @@ pub struct Account {
 /// A profile's keys for one command: its recovery phrase, or one connection to its device.
 pub enum Keys {
     Phrase(Mnemonic),
-    Device(LedgerDevice),
+    Device(Box<dyn SeedDevice>),
 }
 
 pub struct ShieldedWithdrawal<'a> {
@@ -129,10 +124,7 @@ impl AmountArgs {
 impl Keys {
     pub async fn open(instance: &Instance, profile: &ProfileRecord) -> Result<Self, anyhow::Error> {
         match instance.external_signer(profile).await? {
-            Some(external) => {
-                eprintln!("Connecting to the hardware wallet...");
-                Ok(Self::Device(external.connect_device().await?))
-            }
+            Some(external) => Ok(Self::Device(connect_seed_device(&external).await?)),
             None => Ok(Self::Phrase(mnemonic(instance, profile).await?)),
         }
     }
@@ -141,11 +133,11 @@ impl Keys {
         match self {
             Self::Phrase(phrase) => account_at(phrase, profile_index, index),
             Self::Device(device) => {
-                let account = device.account(index, profile_index).await?;
+                let signer = device.account(index, profile_index).await?;
                 Ok(Account {
                     index,
-                    address: account.address(),
-                    signer: Arc::new(account),
+                    address: signer.address(),
+                    signer,
                 })
             }
         }
@@ -160,11 +152,10 @@ impl Keys {
         match self {
             Self::Phrase(phrase) => Ok(instance.fresh_address(profile, phrase, endpoint).await?),
             Self::Device(device) => {
-                let reader = &device.account(0, profile.profile_index).await?;
                 instance
                     .fresh_address_with(profile, endpoint, |index| async move {
                         Ok::<_, anyhow::Error>(
-                            reader
+                            device
                                 .standard_address(index, profile.profile_index)
                                 .await?,
                         )
@@ -186,7 +177,7 @@ impl Keys {
             Self::Phrase(phrase) => NoteSigner::Phrase(PrivateKeySigner::from_signing_key(
                 phrase.keychain_key(profile_index)?,
             )),
-            Self::Device(device) => NoteSigner::Ledger(device.note_signer(profile_index).await?),
+            Self::Device(device) => device.note_signer(profile_index).await?,
         })
     }
 }
@@ -216,13 +207,12 @@ pub async fn ensure_phrase(
     Ok(())
 }
 
-pub async fn connect_signer(
+pub async fn connect_seed_device(
     external: &ExternalSignerRecord,
-    address_index: u32,
-    profile_index: u32,
-) -> Result<LedgerAccount, anyhow::Error> {
+) -> Result<Box<dyn SeedDevice>, anyhow::Error> {
     eprintln!("Connecting to the hardware wallet...");
-    Ok(external.connect(address_index, profile_index).await?)
+    let ExternalSignerDevice::Seed(device) = external.connect().await?;
+    Ok(device)
 }
 
 pub fn account_at(

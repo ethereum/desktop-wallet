@@ -78,9 +78,11 @@ impl Keyring {
                 index: existing.index,
             });
         }
-        let ExternalSigner::Ledger { identity } = signer;
+        let Some(identity) = signer.seed_identity() else {
+            return Ok(());
+        };
         for record in self.mnemonics().await? {
-            if record.mnemonic()?.standard_address(0, 0)? == *identity {
+            if record.mnemonic()?.standard_address(0, 0)? == identity {
                 return Err(MnemonicError::DuplicateSeed {
                     index: record.index,
                 });
@@ -109,7 +111,7 @@ impl Keyring {
             .get_external_signers()
             .await?
             .iter()
-            .find(|record| record.signer == ExternalSigner::Ledger { identity })
+            .find(|record| record.signer.seed_identity() == Some(identity))
         {
             return Err(MnemonicError::DuplicateSeed {
                 index: existing.index,

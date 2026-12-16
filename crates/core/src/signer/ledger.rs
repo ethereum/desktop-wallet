@@ -22,6 +22,7 @@ use alloy_signer_ledger::{
 };
 use alloy_sol_types::{Eip712Domain, SolStruct};
 use futures::lock::Mutex;
+use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -48,6 +49,8 @@ const HARDENED: u32 = 1 << 31;
 pub struct LedgerDevice {
     transport: Arc<Mutex<Ledger>>,
     requests: Requests,
+    /// Reads addresses at any path, made once per connection.
+    reader: Arc<OnceCell<LedgerSigner>>,
 }
 
 /// A [`Signer`] for one standard address on a connected Ledger.
@@ -119,14 +122,11 @@ impl LedgerDevice {
         Ok(Self {
             transport: Arc::new(Mutex::new(transport)),
             requests: Requests::default(),
+            reader: Arc::default(),
         })
     }
 
-    /// The signer for address `address_index` of `profile_index`.
-    ///
-    /// # Errors
-    /// As [`LedgerAccount::standard_address`].
-    pub async fn account(
+    pub(crate) async fn ledger_account(
         &self,
         address_index: u32,
         profile_index: u32,
@@ -140,11 +140,7 @@ impl LedgerDevice {
         })
     }
 
-    /// The signer for the Tornado note key of `profile_index`.
-    ///
-    /// # Errors
-    /// As [`Self::account`].
-    pub async fn note_signer(
+    pub(crate) async fn ledger_note_signer(
         &self,
         profile_index: u32,
     ) -> Result<LedgerNoteSigner, LedgerAccountError> {
@@ -162,48 +158,31 @@ impl LedgerDevice {
     /// The device's address at `m/44'/60'/0'/0/0`, which tells one seed from another.
     ///
     /// # Errors
-    /// As [`Self::account`].
-    pub async fn identity(&self) -> Result<Address, LedgerAccountError> {
-        Ok(AlloySigner::address(
-            &self.signer(standard_path(0, 0)?).await?,
-        ))
-    }
-
-    async fn signer(&self, path: HDPath) -> Result<LedgerSigner, LedgerAccountError> {
-        Ok(LedgerSigner::new_with_transport(path, None, self.transport.clone()).await?)
-    }
-}
-
-impl LedgerAccount {
-    /// Reads a standard address from the device, without a prompt on it.
-    ///
-    /// # Errors
     /// Returns [`LedgerAccountError::NotReady`] if the device is locked or EDW Signer is closed,
-    /// [`LedgerAccountError::Index`] if an index is 2^31 or more, and
-    /// [`LedgerAccountError::Device`] for any other device failure.
-    pub async fn standard_address(
+    /// and [`LedgerAccountError::Device`] for any other device failure.
+    pub async fn identity(&self) -> Result<Address, LedgerAccountError> {
+        Ok(AlloySigner::address(self.reader().await?))
+    }
+
+    pub(crate) async fn read_address(
         &self,
         address_index: u32,
         profile_index: u32,
     ) -> Result<Address, LedgerAccountError> {
         Ok(self
-            .signer
+            .reader()
+            .await?
             .get_address_with_path(&standard_path(address_index, profile_index)?)
             .await?)
     }
 
-    /// [`crate::mnemonic::Mnemonic::scan_standard_eoas`], reading each address from the device.
-    ///
-    /// # Errors
-    /// As [`Self::standard_address`], or [`LedgerAccountError::Scan`] if `endpoint` cannot report
-    /// an address's activity.
-    pub async fn scan_standard_eoas(
+    pub(crate) async fn scan(
         &self,
         profile_index: u32,
         endpoint: &dyn NetworkEndpoint,
     ) -> Result<EoaScan, LedgerAccountError> {
         scan_with(
-            |address_index| self.standard_address(address_index, profile_index),
+            |address_index| self.read_address(address_index, profile_index),
             |address| async move {
                 Ok(endpoint
                     .has_activity(address)
@@ -212,6 +191,16 @@ impl LedgerAccount {
             },
         )
         .await
+    }
+
+    async fn reader(&self) -> Result<&LedgerSigner, LedgerAccountError> {
+        self.reader
+            .get_or_try_init(|| async { self.signer(standard_path(0, 0)?).await })
+            .await
+    }
+
+    async fn signer(&self, path: HDPath) -> Result<LedgerSigner, LedgerAccountError> {
+        Ok(LedgerSigner::new_with_transport(path, None, self.transport.clone()).await?)
     }
 }
 

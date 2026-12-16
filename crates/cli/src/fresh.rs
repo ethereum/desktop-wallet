@@ -8,7 +8,7 @@ use crate::{
     GlobalArgs,
     profile::ProfileArg,
     report::Report,
-    spend::{connect_signer, ensure_phrase, mnemonic},
+    spend::{connect_seed_device, ensure_phrase, mnemonic},
 };
 
 #[derive(Args, Debug)]
@@ -83,7 +83,7 @@ pub async fn run(global: &GlobalArgs, args: &ReceiveArgs) -> Result<(), anyhow::
     }
     let endpoint = instance.rpc().await?;
     let fresh = if let Some(external) = instance.external_signer(&profile).await? {
-        let device = &connect_signer(&external, 0, profile.profile_index).await?;
+        let device = &connect_seed_device(&external).await?;
         eprintln!("Looking for a fresh address...");
         instance
             .fresh_address_with(&profile, endpoint.as_ref(), |index| async move {
