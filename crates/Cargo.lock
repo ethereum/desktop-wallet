@@ -2576,6 +2576,7 @@ name = "edw-cli"
 version = "0.0.1"
 dependencies = [
  "alloy-primitives",
+ "alloy-provider",
  "anyhow",
  "clap",
  "clap-verbosity-flag",
