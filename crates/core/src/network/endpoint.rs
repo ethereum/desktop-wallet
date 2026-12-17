@@ -158,12 +158,27 @@ pub enum NetworkEndpointError {
     /// The inner error type is not part of this API.
     #[error(transparent)]
     Backend(Box<dyn std::error::Error + Send + Sync>),
+    /// A read failed for a transport reason that may clear on a later attempt.
+    #[error(transparent)]
+    TransientRead(Box<dyn std::error::Error + Send + Sync>),
     #[error("URL `{0}` must be an http or https URL")]
     InvalidUrl(String),
     #[error(
         "endpoint serves network id {found}, but the network is configured as network id {expected}"
     )]
     NetworkMismatch { expected: u64, found: u64 },
+}
+
+impl NetworkEndpointError {
+    /// Whether this is a known transient read failure. A caller may use this as a hint;
+    /// it does not retry the operation or say that a submission is safe to repeat.
+    #[must_use]
+    pub const fn is_retryable(&self) -> bool {
+        match self {
+            Self::TransientRead(_) => true,
+            Self::Backend(_) | Self::InvalidUrl(_) | Self::NetworkMismatch { .. } => false,
+        }
+    }
 }
 
 // A node may refuse to estimate a priced transaction for a sender short of gas money. Estimated

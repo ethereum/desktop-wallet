@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, sync::Arc, time::Duration};
+use std::{error::Error as _, io, num::NonZeroU64, sync::Arc, time::Duration};
 
 use alloy_consensus::TxEnvelope;
 use alloy_primitives::{Address, Bytes, TxHash, U256};
@@ -76,32 +76,35 @@ impl NetworkEndpoint for SimpleNetworkEndpoint {
 
     async fn network_id(&self) -> Result<u64, NetworkEndpointError> {
         let _pace = self.pace.enter().await;
-        Ok(self.provider.get_chain_id().await?)
+        self.provider.get_chain_id().await.map_err(read_error)
     }
 
     async fn block_height(&self) -> Result<u64, NetworkEndpointError> {
         let _pace = self.pace.enter().await;
-        Ok(self.provider.get_block_number().await?)
+        self.provider.get_block_number().await.map_err(read_error)
     }
 
     async fn balance(&self, address: Address) -> Result<U256, NetworkEndpointError> {
         let _pace = self.pace.enter().await;
-        Ok(self.provider.get_balance(address).await?)
+        self.provider.get_balance(address).await.map_err(read_error)
     }
 
     async fn code_at(&self, address: Address) -> Result<Bytes, NetworkEndpointError> {
         let _pace = self.pace.enter().await;
-        Ok(self.provider.get_code_at(address).await?)
+        self.provider.get_code_at(address).await.map_err(read_error)
     }
 
     async fn transaction_count(&self, address: Address) -> Result<u64, NetworkEndpointError> {
         let _pace = self.pace.enter().await;
-        Ok(self.provider.get_transaction_count(address).await?)
+        self.provider
+            .get_transaction_count(address)
+            .await
+            .map_err(read_error)
     }
 
     async fn logs(&self, filter: &Filter) -> Result<Vec<Log>, NetworkEndpointError> {
         let _pace = self.pace.enter().await;
-        Ok(self.provider.get_logs(filter).await?)
+        self.provider.get_logs(filter).await.map_err(read_error)
     }
 
     async fn call(&self, tx: TransactionRequest) -> Result<Bytes, NetworkEndpointError> {
@@ -192,5 +195,131 @@ impl From<DynProvider> for SimpleNetworkEndpoint {
 impl From<TransportError> for NetworkEndpointError {
     fn from(error: TransportError) -> Self {
         Self::Backend(Box::new(error))
+    }
+}
+
+fn read_error(error: TransportError) -> NetworkEndpointError {
+    let TransportError::Transport(kind) = &error else {
+        return error.into();
+    };
+    // A JSON-RPC error is a definitive response, even if it sounds like a transport failure.
+    // Classify only the HTTP status Alloy still exposes, not text or Retry-After alone.
+    let rate_limited = kind
+        .as_http_error()
+        .is_some_and(|error| error.status == 429);
+    let transient_request = kind
+        .as_custom()
+        .and_then(|error| error.downcast_ref::<reqwest::Error>())
+        .is_some_and(transient_http_error);
+    if rate_limited || transient_request {
+        NetworkEndpointError::TransientRead(Box::new(error))
+    } else {
+        error.into()
+    }
+}
+
+fn transient_http_error(error: &reqwest::Error) -> bool {
+    if error.is_timeout() {
+        return true;
+    }
+    if !error.is_connect() {
+        return false;
+    }
+    // Reqwest also describes TLS and DNS failures as connect errors.
+    // Only classify a connection failure with a known transient socket cause.
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        if let Some(io_error) = error.downcast_ref::<io::Error>()
+            && matches!(
+                io_error.kind(),
+                io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::HostUnreachable
+                    | io::ErrorKind::NetworkUnreachable
+            )
+        {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use alloy_transport::{TransportErrorKind, mock::Asserter};
+    use tokio::net::{TcpListener, TcpSocket};
+
+    use super::*;
+    use crate::test_support::mocked_provider;
+
+    #[test]
+    fn rate_limit_classification_uses_the_http_status() {
+        let retry_after = Some(Duration::from_secs(4));
+        let limited =
+            TransportErrorKind::http_error_with_retry_after(429, String::new(), retry_after);
+        let original = limited.to_string();
+        let error = read_error(limited);
+        assert!(error.is_retryable());
+        assert_eq!(error.to_string(), original);
+
+        let denied =
+            TransportErrorKind::http_error_with_retry_after(401, String::new(), retry_after);
+        assert!(!read_error(denied).is_retryable());
+
+        let rate_limit = TransportErrorKind::http_error(429, String::new());
+        assert!(read_error(rate_limit).is_retryable());
+        let unknown = TransportErrorKind::custom_str("429 Too Many Requests");
+        assert!(!read_error(unknown).is_retryable());
+
+        // The generic conversion still used by submissions does not mark an error retryable.
+        let rate_limit = TransportErrorKind::http_error(429, String::new());
+        assert!(!NetworkEndpointError::from(rate_limit).is_retryable());
+    }
+
+    #[tokio::test]
+    async fn a_json_rpc_error_is_not_a_transient_read_failure() {
+        let asserter = Asserter::new();
+        asserter.push_failure_msg("429 Too Many Requests");
+        let error = mocked_provider(&asserter).network_id().await.unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(asserter.read_q().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_tcp_connection_is_a_transient_read_failure() {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        // Keep the port bound but do not listen, so no server can take the port.
+        let endpoint = http_endpoint(socket.local_addr().unwrap(), Duration::from_secs(2));
+        let error = endpoint.network_id().await.unwrap_err();
+        assert!(error.is_retryable(), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_request_timeout_is_a_transient_read_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = http_endpoint(listener.local_addr().unwrap(), Duration::from_millis(150));
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            // Accept the HTTP connection without answering the request.
+            std::future::pending::<()>().await;
+        });
+        let error = endpoint.network_id().await.unwrap_err();
+        server.abort();
+        assert!(error.is_retryable(), "{error:?}");
+    }
+
+    fn http_endpoint(address: SocketAddr, timeout: Duration) -> SimpleNetworkEndpoint {
+        let url = Url::parse(&format!("http://{address}")).unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(timeout)
+            .build()
+            .unwrap();
+        SimpleNetworkEndpoint::new(ProviderBuilder::new().connect_reqwest(client, url).erased())
     }
 }
