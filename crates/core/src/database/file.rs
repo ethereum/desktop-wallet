@@ -7,7 +7,15 @@ use alloy_primitives::hex;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::{Database, DatabaseError};
+use super::{BatchOp, Database, DatabaseError};
+
+const WRITER_LOCK: &str = ".writer-lock";
+const JOURNAL: &str = ".batch-journal";
+const JOURNAL_TMP: &str = ".batch-journal.tmp";
+
+const JOURNAL_MAGIC: &[u8; 8] = b"EDWJRNL1";
+const JOURNAL_PUT: u8 = 0;
+const JOURNAL_DELETE: u8 = 1;
 
 /// Directory-backed [`Database`] with one file per record.
 ///
@@ -15,6 +23,11 @@ use super::{Database, DatabaseError};
 /// in [`super::encrypted::EncryptedDatabase`] before storing anything sensitive.
 pub struct FileDatabase {
     dir: PathBuf,
+}
+
+struct RecordWrite {
+    digest: [u8; 32],
+    value: Option<Zeroizing<Vec<u8>>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -29,19 +42,20 @@ impl FileDatabase {
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, FileDatabaseError> {
         let dir = dir.as_ref().to_path_buf();
         create_private_dir(&dir)?;
+        let _writer = lock_writers(&dir)?;
+        finish_pending_batch(&dir)?;
         Ok(Self { dir })
     }
 
     /// Hash of the key as a filename. Not confidentiality: blinding happens in
     /// [`super::encrypted::EncryptedDatabase`].
     fn key_path(&self, key: &[u8]) -> PathBuf {
-        let digest = Sha256::digest(key);
-        self.dir.join(hex::encode(digest))
+        record_path(&self.dir, &record_digest(key))
     }
 }
 
-//? File I/O runs inline on the caller's task. Records are small and writes are rare, but a
-//? high-traffic backend should move this off the async executor.
+//? Reads run inline on the caller's task. Records are small, but a high-traffic backend
+//? should move them off the async executor as well.
 #[async_trait::async_trait]
 impl Database for FileDatabase {
     async fn lock(&self) -> Result<super::DatabaseGuard, DatabaseError> {
@@ -64,35 +78,13 @@ impl Database for FileDatabase {
         }
     }
 
-    async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError> {
-        let path = self.key_path(key);
-        let tmp = path.with_extension("tmp");
-
-        // Flush before rename so a published file is complete; set the mode at creation so
-        // the record is never briefly world-readable.
-        let write = || -> Result<(), std::io::Error> {
-            let file = create_private_file(&tmp)?;
-            std::io::Write::write_all(&mut &file, value)?;
-            file.sync_all()?;
-            std::fs::rename(&tmp, &path)?;
-            // Persist the rename as well as the file contents before returning a reservation.
-            #[cfg(unix)]
-            std::fs::File::open(&self.dir)?.sync_all()?;
-            Ok(())
-        };
-
-        write().map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            DatabaseError::from(FileDatabaseError::Io(e))
-        })
-    }
-
-    async fn delete(&self, key: &[u8]) -> Result<(), DatabaseError> {
-        match std::fs::remove_file(self.key_path(key)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(FileDatabaseError::Io(e).into()),
-        }
+    async fn batch(&self, ops: Vec<BatchOp>) -> Result<(), DatabaseError> {
+        let writes: Vec<RecordWrite> = ops.into_iter().map(RecordWrite::from).collect();
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || write_records(&dir, &writes))
+            .await
+            .map_err(|error| DatabaseError::Other(Box::new(error)))?
+            .map_err(|error| FileDatabaseError::Io(error).into())
     }
 }
 
@@ -100,6 +92,171 @@ impl From<FileDatabaseError> for DatabaseError {
     fn from(err: FileDatabaseError) -> Self {
         DatabaseError::Other(Box::new(err))
     }
+}
+
+impl From<BatchOp> for RecordWrite {
+    fn from(op: BatchOp) -> Self {
+        match op {
+            BatchOp::Put { key, value } => Self {
+                digest: record_digest(&key),
+                value: Some(value),
+            },
+            BatchOp::Delete { key } => Self {
+                digest: record_digest(&key),
+                value: None,
+            },
+        }
+    }
+}
+
+fn record_digest(key: &[u8]) -> [u8; 32] {
+    Sha256::digest(key).into()
+}
+
+fn record_path(dir: &Path, digest: &[u8; 32]) -> PathBuf {
+    dir.join(hex::encode(digest))
+}
+
+/// Separate from `.operation-lock`, which the caller may already hold.
+fn lock_writers(dir: &Path) -> Result<std::fs::File, std::io::Error> {
+    let file = create_private_file(&dir.join(WRITER_LOCK))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn write_records(dir: &Path, writes: &[RecordWrite]) -> Result<(), std::io::Error> {
+    let _writer = lock_writers(dir)?;
+    finish_pending_batch(dir)?;
+    match writes {
+        [] => Ok(()),
+        [write] => {
+            apply_record(dir, write)?;
+            sync_dir(dir)
+        }
+        _ => {
+            commit_journal(dir, writes)?;
+            apply_journal(dir, writes)
+        }
+    }
+}
+
+fn finish_pending_batch(dir: &Path) -> Result<(), std::io::Error> {
+    remove_if_present(&dir.join(JOURNAL_TMP))?;
+    let journal = match std::fs::read(dir.join(JOURNAL)) {
+        Ok(bytes) => Zeroizing::new(bytes),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    apply_journal(dir, &decode_journal(&journal)?)
+}
+
+fn commit_journal(dir: &Path, writes: &[RecordWrite]) -> Result<(), std::io::Error> {
+    let tmp = dir.join(JOURNAL_TMP);
+    let commit = || -> Result<(), std::io::Error> {
+        let file = create_private_file(&tmp)?;
+        std::io::Write::write_all(&mut &file, &encode_journal(writes))?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, dir.join(JOURNAL))?;
+        sync_dir(dir)
+    };
+    commit().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn apply_journal(dir: &Path, writes: &[RecordWrite]) -> Result<(), std::io::Error> {
+    for write in writes {
+        apply_record(dir, write)?;
+    }
+    sync_dir(dir)?;
+    remove_if_present(&dir.join(JOURNAL))?;
+    sync_dir(dir)
+}
+
+fn apply_record(dir: &Path, write: &RecordWrite) -> Result<(), std::io::Error> {
+    let path = record_path(dir, &write.digest);
+    let Some(value) = &write.value else {
+        return remove_if_present(&path);
+    };
+    let tmp = path.with_extension("tmp");
+
+    // Flush before rename so a published file is complete; set the mode at creation so
+    // the record is never briefly world-readable.
+    let put = || -> Result<(), std::io::Error> {
+        let file = create_private_file(&tmp)?;
+        std::io::Write::write_all(&mut &file, value)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    };
+    put().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn remove_if_present(path: &Path) -> Result<(), std::io::Error> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn encode_journal(writes: &[RecordWrite]) -> Zeroizing<Vec<u8>> {
+    let len = JOURNAL_MAGIC.len()
+        + writes
+            .iter()
+            .map(|write| 1 + 32 + write.value.as_ref().map_or(0, |value| 8 + value.len()))
+            .sum::<usize>();
+    let mut bytes = Zeroizing::new(Vec::with_capacity(len));
+    bytes.extend_from_slice(JOURNAL_MAGIC);
+    for write in writes {
+        if let Some(value) = &write.value {
+            bytes.push(JOURNAL_PUT);
+            bytes.extend_from_slice(&write.digest);
+            bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(value);
+        } else {
+            bytes.push(JOURNAL_DELETE);
+            bytes.extend_from_slice(&write.digest);
+        }
+    }
+    bytes
+}
+
+fn decode_journal(bytes: &[u8]) -> Result<Vec<RecordWrite>, std::io::Error> {
+    let corrupt = || std::io::Error::new(ErrorKind::InvalidData, "corrupt batch journal");
+    let mut rest = bytes
+        .strip_prefix(JOURNAL_MAGIC.as_slice())
+        .ok_or_else(corrupt)?;
+    let mut writes = Vec::new();
+    while let Some((&tag, tail)) = rest.split_first() {
+        let (digest, tail) = tail.split_first_chunk::<32>().ok_or_else(corrupt)?;
+        let (value, tail) = match tag {
+            JOURNAL_PUT => {
+                let (len, tail) = tail.split_first_chunk::<8>().ok_or_else(corrupt)?;
+                let len = usize::try_from(u64::from_le_bytes(*len)).map_err(|_| corrupt())?;
+                let (value, tail) = tail.split_at_checked(len).ok_or_else(corrupt)?;
+                (Some(Zeroizing::new(value.to_vec())), tail)
+            }
+            JOURNAL_DELETE => (None, tail),
+            _ => return Err(corrupt()),
+        };
+        writes.push(RecordWrite {
+            digest: *digest,
+            value,
+        });
+        rest = tail;
+    }
+    Ok(writes)
+}
+
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> Result<(), std::io::Error> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> Result<(), std::io::Error> {
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -181,6 +338,76 @@ mod tests {
 
         let changed = before.iter().filter(|bytes| !after.contains(bytes)).count();
         assert_eq!(changed, 1);
+    }
+
+    fn record(key: &[u8], value: &[u8]) -> RecordWrite {
+        RecordWrite::from(BatchOp::put(key, value))
+    }
+
+    #[tokio::test]
+    async fn batch_applies_operations_in_order() {
+        let dir = TempDir::new();
+        let db = FileDatabase::open(dir.path()).unwrap();
+        db.put(b"stale", b"old").await.unwrap();
+
+        db.batch(vec![
+            BatchOp::put(b"first", b"one"),
+            BatchOp::delete(b"stale"),
+            BatchOp::put(b"first", b"two"),
+        ])
+        .await
+        .unwrap();
+
+        assert_eq!(&*db.get(b"first").await.unwrap().unwrap(), b"two");
+        assert!(db.get(b"stale").await.unwrap().is_none());
+        assert!(!dir.path().join(JOURNAL).exists());
+    }
+
+    #[tokio::test]
+    async fn committed_batch_is_finished_on_open() {
+        let dir = TempDir::new();
+        FileDatabase::open(dir.path()).unwrap();
+        commit_journal(
+            dir.path(),
+            &[record(b"first", b"one"), record(b"second", b"two")],
+        )
+        .unwrap();
+
+        let db = FileDatabase::open(dir.path()).unwrap();
+
+        assert_eq!(&*db.get(b"first").await.unwrap().unwrap(), b"one");
+        assert_eq!(&*db.get(b"second").await.unwrap().unwrap(), b"two");
+        assert!(!dir.path().join(JOURNAL).exists());
+    }
+
+    #[tokio::test]
+    async fn uncommitted_batch_is_discarded_on_open() {
+        let dir = TempDir::new();
+        FileDatabase::open(dir.path()).unwrap();
+        let journal = encode_journal(&[record(b"first", b"one"), record(b"second", b"two")]);
+        std::fs::write(dir.path().join(JOURNAL_TMP), &*journal).unwrap();
+
+        let db = FileDatabase::open(dir.path()).unwrap();
+
+        assert!(db.get(b"first").await.unwrap().is_none());
+        assert!(db.get(b"second").await.unwrap().is_none());
+        assert!(!dir.path().join(JOURNAL_TMP).exists());
+    }
+
+    #[tokio::test]
+    async fn pending_batch_is_finished_before_a_later_write() {
+        let dir = TempDir::new();
+        let db = FileDatabase::open(dir.path()).unwrap();
+        commit_journal(
+            dir.path(),
+            &[record(b"key", b"old"), record(b"other", b"one")],
+        )
+        .unwrap();
+
+        db.put(b"key", b"new").await.unwrap();
+
+        assert_eq!(&*db.get(b"key").await.unwrap().unwrap(), b"new");
+        assert_eq!(&*db.get(b"other").await.unwrap().unwrap(), b"one");
     }
 
     #[cfg(unix)]

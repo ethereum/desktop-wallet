@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use super::{Database, DatabaseError};
+use super::{BatchOp, Database, DatabaseError};
 
 /// Confines an inner [`Database`] to a keyspace.
 ///
@@ -43,11 +43,19 @@ impl Database for ScopedDatabase {
         self.db.get(&self.scoped_key(key)).await
     }
 
-    async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError> {
-        self.db.put(&self.scoped_key(key), value).await
-    }
-
-    async fn delete(&self, key: &[u8]) -> Result<(), DatabaseError> {
-        self.db.delete(&self.scoped_key(key)).await
+    async fn batch(&self, ops: Vec<BatchOp>) -> Result<(), DatabaseError> {
+        let ops = ops
+            .into_iter()
+            .map(|op| match op {
+                BatchOp::Put { key, value } => BatchOp::Put {
+                    key: self.scoped_key(&key),
+                    value,
+                },
+                BatchOp::Delete { key } => BatchOp::Delete {
+                    key: self.scoped_key(&key),
+                },
+            })
+            .collect();
+        self.db.batch(ops).await
     }
 }

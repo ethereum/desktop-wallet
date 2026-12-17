@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use zeroize::Zeroizing;
 
-use super::{Database, DatabaseError};
+use super::{BatchOp, Database, DatabaseError};
 
 #[derive(Default)]
 pub struct MemoryDatabase {
@@ -39,21 +39,43 @@ impl Database for MemoryDatabase {
         Ok(store.get(key).cloned().map(Zeroizing::new))
     }
 
-    async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError> {
+    async fn batch(&self, ops: Vec<BatchOp>) -> Result<(), DatabaseError> {
         let mut store = self
             .store
             .lock()
             .map_err(|_| DatabaseError::Other(Box::new(MemoryDatabaseError)))?;
-        store.insert(key.to_vec(), value.to_vec());
+        for op in ops {
+            match op {
+                BatchOp::Put { key, value } => {
+                    store.insert(key, value.to_vec());
+                }
+                BatchOp::Delete { key } => {
+                    store.remove(&key);
+                }
+            }
+        }
         Ok(())
     }
+}
 
-    async fn delete(&self, key: &[u8]) -> Result<(), DatabaseError> {
-        let mut store = self
-            .store
-            .lock()
-            .map_err(|_| DatabaseError::Other(Box::new(MemoryDatabaseError)))?;
-        store.remove(key);
-        Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn batch_applies_operations_in_order() {
+        let db = MemoryDatabase::new();
+        db.put(b"stale", b"old").await.unwrap();
+
+        db.batch(vec![
+            BatchOp::put(b"first", b"one"),
+            BatchOp::delete(b"stale"),
+            BatchOp::put(b"first", b"two"),
+        ])
+        .await
+        .unwrap();
+
+        assert_eq!(&*db.get(b"first").await.unwrap().unwrap(), b"two");
+        assert!(db.get(b"stale").await.unwrap().is_none());
     }
 }
