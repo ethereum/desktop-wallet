@@ -10,7 +10,7 @@ edw lock/unlock # locks or unlocks the datastore
 edw config path # prints the data directory
 edw config view # the data directory, its network instances, the session, and the unlocked instance's directory; works while locked
 
-edw network view # the active RPC, the bundler URLs, and the indexer
+edw network view [--status] # the configured services; --status also queries the active RPC
 edw network rpc list # lists this network's RPC configs; the active one is marked
 edw network rpc add <name> --url <url> [--blockrange 500] [--interval 0ms] [--use] # adds an RPC config. Active when none is, or when --use is set. --blockrange is blocks per eth_getLogs request. --interval is the pause between calls; the seeded publicnode config uses 500ms
 edw network rpc use <name> # makes an RPC config the active one
@@ -38,6 +38,17 @@ edw shield [--amount <amount>] [--asset <symbol|address>] [--from INDEX] [-p PRO
 edw unshield [--amount <amount>] [--asset <symbol|address>] [--to <address>] [--dry-run] [-p PROFILE] [--yes]
 edw transfer [--from <index|address|tornado>] [--to <address|ENS name|meta address>] [--stealth] [--amount <amount>] [--asset <symbol|address>] [--dry-run] [-p PROFILE] [--yes]
 ```
+
+## Network status
+
+`edw network view` reads the network configuration without contacting any endpoint. Add
+`--status` to query the active RPC for its chain ID and latest block height. This fails if no RPC
+is active, it cannot answer, or its chain ID differs from the unlocked network. No bundler or
+indexer is contacted.
+
+With `--non-interactive`, the plain view still emits `edw/network-view` version 3.
+The status view emits `edw/network-status` version 1, with the same fields plus the numeric
+`chain_id` and `latest_block`. A height of zero is a valid result.
 
 ## Profiles and unlocking
 
