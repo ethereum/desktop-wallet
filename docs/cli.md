@@ -32,10 +32,11 @@ edw asset add <symbol|address> [-p PROFILE] # tracks an ERC-20, or tracks a remo
 edw asset remove <symbol|address> [-p PROFILE] # stops tracking an ERC-20. That hides its public balance and its Tornado notes
 edw balance [-p PROFILE] [--detailed] # each asset's public, private and total holdings; the private total includes Tornado notes. --detailed lists each vault and each unspent Tornado note
 edw receive [--peek] [-p PROFILE] # the next unused standard address
-edw receive --stealth [-p PROFILE] # the profile's scheme 3 stealth meta-address
+edw receive --stealth [-p PROFILE] # the profile's scheme 3 stealth meta address
+edw register-stealth [--from <index|address>] [--dry-run] [-p PROFILE] [--yes] # publishes the profile's stealth meta address against a registrant address
 edw shield [--amount <amount>] [--asset <symbol|address>] [--from INDEX] [-p PROFILE] [--yes]
 edw unshield [--amount <amount>] [--asset <symbol|address>] [--to <address>] [--dry-run] [-p PROFILE] [--yes]
-edw transfer [--from <index|address|tornado>] [--to <address|ENS name>] [--amount <amount>] [--asset <symbol|address>] [--dry-run] [-p PROFILE] [--yes]
+edw transfer [--from <index|address|tornado>] [--to <address|ENS name|meta address>] [--stealth] [--amount <amount>] [--asset <symbol|address>] [--dry-run] [-p PROFILE] [--yes]
 ```
 
 ## Profiles and unlocking
@@ -82,7 +83,23 @@ A seed-only restore cannot reconstruct reservations that never appeared on-chain
 
 `receive` prints the next standard address that this profile has not handed out and that has no nonce, code, or ETH, then stores it. For a hardware wallet profile, the addresses are read from the device without a prompt. `--peek` prints the same address and writes nothing. A declined command and `unshield --dry-run` do not store a fresh address. `unshield` and `transfer --from tornado` store it before submission, then wait for the receipt.
 
-`receive --stealth` prints the profile's ERC-8441 stealth meta-address as `st:eth:0x` followed by its hex. A sender uses this material to generate a new stealth address to send funds to.
+`receive --stealth` prints the profile's ERC-8441 stealth meta address as `st:eth:0x` followed by its hex. A sender uses this material to generate a new stealth address to send funds to.
+
+## Stealth addresses
+
+Stealth keys are derived from the recovery phrase.
+
+### Register
+
+`register-stealth --from <index|address>` publishes the profile's stealth meta address in the ERC-6538 registry against that `from` address. Anyone who knows the registrant address can then look up the meta address and pay the profile privately.
+
+### Receive funds to a stealth address
+
+`receive --stealth` returns the profile's stealth meta address.
+
+### Send to a stealth address
+
+`transfer --to st:eth:0x…` pays a meta address. `transfer --to <address|ENS name> --stealth` looks up the recipient's registered meta address first. This is indicated by the `to` field with the `stealth` flag. Without `--stealth`, it is a regular transfer.
 
 ## Pool sync
 

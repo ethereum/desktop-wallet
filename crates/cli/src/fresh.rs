@@ -1,7 +1,7 @@
 use std::fmt;
 
 use clap::Args;
-use edw_core::recipient::encode_meta_address_scheme_3;
+use edw_core::recipient::encode_meta_stealth_address_scheme_3;
 use serde::Serialize;
 
 use crate::{
@@ -16,7 +16,7 @@ pub struct ReceiveArgs {
     /// Print the next address without storing it.
     #[arg(long)]
     peek: bool,
-    /// Print the profile's scheme 3 stealth meta-address.
+    /// Print the profile's scheme 3 stealth meta address.
     #[arg(long)]
     stealth: bool,
     #[command(flatten)]
@@ -77,7 +77,7 @@ pub async fn run(global: &GlobalArgs, args: &ReceiveArgs) -> Result<(), anyhow::
         let phrase = mnemonic(&instance, &profile).await?;
         let meta_address = phrase.stealth_meta_address_scheme_3(profile.profile_index)?;
         return StealthReceiveReport {
-            meta_address: encode_meta_address_scheme_3(&meta_address),
+            meta_address: encode_meta_stealth_address_scheme_3(&meta_address),
         }
         .emit(global.mode());
     }

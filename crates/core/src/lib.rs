@@ -16,6 +16,7 @@ pub mod prelude;
 pub mod profile;
 pub mod recipient;
 pub mod signer;
+pub mod stealth;
 pub mod user_operation;
 pub mod vault;
 
