@@ -34,9 +34,9 @@ use crate::{
     profile::ProfileArg,
     report::Report,
     spend::{
-        Consent, Keys, ShieldedWithdrawal, account_at, account_by_address, confirm, connect_signer,
-        declined, ensure_paymaster, ensure_phrase, first_bundler, keep_fresh, measured, mnemonic,
-        note_eth, open_vault, parse_address, quote_shielded, spend_requests,
+        Consent, Keys, ShieldedWithdrawal, account_at, account_by_address, confirm,
+        connect_seed_device, declined, ensure_paymaster, ensure_phrase, first_bundler, keep_fresh,
+        measured, mnemonic, note_eth, open_vault, parse_address, quote_shielded, spend_requests,
     },
     unshield::{NoteLine, note_lines},
 };
@@ -389,8 +389,8 @@ async fn source(
         if let Some(stored) = stored.iter().find(|stored| stored.index == index) {
             (index, stored.address)
         } else {
-            let device = connect_signer(&external, index, profile_index).await?;
-            (index, device.address())
+            let device = connect_seed_device(&external).await?;
+            (index, device.standard_address(index, profile_index).await?)
         }
     } else {
         let address = parse_address(from)?;
@@ -424,7 +424,7 @@ async fn handed_out_index(
         .filter(|index| !stored.iter().any(|stored| stored.index == *index))
         .collect();
     if !unstored.is_empty() {
-        let device = connect_signer(external, 0, profile_index).await?;
+        let device = connect_seed_device(external).await?;
         eprintln!("Looking for this address on the hardware wallet...");
         for index in unstored {
             if device.standard_address(index, profile_index).await? == address {
@@ -582,9 +582,10 @@ async fn from_account(plan: &Plan<'_>, source: Source) -> Result<(), anyhow::Err
     let signer: Arc<dyn Signer> = match payer {
         Payer::Key(signer) => signer,
         Payer::External(external) => {
-            let device = connect_signer(&external, index, plan.profile.profile_index).await?;
+            let device = connect_seed_device(&external).await?;
+            let signer = device.account(index, plan.profile.profile_index).await?;
             eprintln!("Confirm the transaction on the hardware wallet.");
-            Arc::new(device)
+            signer
         }
     };
     let included = match submit_prepared(endpoint, signer, prepared).await {
