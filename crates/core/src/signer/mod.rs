@@ -11,7 +11,6 @@ pub mod simple;
 /// A trait representing a key that can sign messages.
 #[async_trait::async_trait]
 pub trait Signer: Send + Sync {
-    /// The registered [`crate::factory::Factory`] tag this signer is rebuilt from.
     fn tag(&self) -> &'static str;
 
     fn id(&self) -> SignerId;

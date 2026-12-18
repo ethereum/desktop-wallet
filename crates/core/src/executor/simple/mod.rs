@@ -6,26 +6,19 @@ use alloy_network::{
 use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::TransactionRequest;
 use alloy_signer_local::PrivateKeySigner;
-use db::{SimpleExecutorDatabaseError, SimpleExecutorDb};
 use tracing::info;
 
 use crate::{
     call::Call,
     delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError},
     executor::{CallId, CallReceipt, Executor, ExecutorError, ExecutorId},
-    factory::{BuildContext, Factory, FactoryError},
     network::endpoint::NetworkEndpointError,
     prelude::*,
     signer::{
         Signer,
-        simple::{
-            SimpleSigner, SimpleSignerError,
-            db::{SimpleSignerDatabaseError, SimpleSignerDb},
-        },
+        simple::{SimpleSigner, SimpleSignerError},
     },
 };
-
-mod db;
 
 const SIMPLE_EXECUTOR_TAG: &str = "simple-executor";
 
@@ -39,22 +32,14 @@ pub struct SimpleExecutor {
     delegate: SimpleDelegate,
     wallet: EthereumWallet,
     provider: Arc<dyn NetworkEndpoint>,
-    #[allow(unused)]
-    db: Arc<dyn Database>,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum SimpleExecutorError {
     #[error(transparent)]
     Delegate(#[from] SimpleDelegateError),
-    #[error("database error: {0}")]
-    Database(#[from] SimpleExecutorDatabaseError),
-    #[error("signer database error: {0}")]
-    SignerDatabase(#[from] SimpleSignerDatabaseError),
     #[error("signer error: {0}")]
     Signer(#[from] SimpleSignerError),
-    #[error("factory error: {0}")]
-    Factory(#[from] FactoryError),
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
     #[error("transaction builder error: {0}")]
@@ -63,14 +48,6 @@ pub enum SimpleExecutorError {
     AuthorizationNotMined { tx: B256, timeout: Duration },
     #[error("transaction failed with status code")]
     TransactionFailed,
-}
-
-inventory::submit! {
-    Factory::new(SIMPLE_EXECUTOR_TAG, |ctx: BuildContext| {
-        Box::pin(async move {
-            SimpleExecutor::from_context(ctx).await.map_err(|e| FactoryError::Other(Box::new(e)))
-        })
-    })
 }
 
 impl SimpleExecutor {
@@ -83,9 +60,8 @@ impl SimpleExecutor {
     pub async fn new(
         signer: Arc<dyn Signer>,
         provider: Arc<dyn NetworkEndpoint>,
-        db: Arc<dyn Database>,
     ) -> Result<Self, SimpleExecutorError> {
-        Self::new_with_implementation(signer, SIMPLE_DELEGATE_ADDRESS, provider, db).await
+        Self::new_with_implementation(signer, SIMPLE_DELEGATE_ADDRESS, provider).await
     }
 
     /// Creates a new `SimpleExecutor` with a random signer
@@ -98,28 +74,18 @@ impl SimpleExecutor {
     ) -> Result<Self, SimpleExecutorError> {
         let signer =
             SimpleSigner::new(PrivateKeySigner::random().credential().clone(), &db).await?;
-        Self::new(Arc::new(signer), provider, db).await
+        Self::new(Arc::new(signer), provider).await
     }
 
     /// Creates a new `SimpleExecutor` instance.
     ///
-    /// The signer is rebuilt from `db` and its [`Signer::tag`] recorded, and `implementation`
-    /// is written, before any 7702 authorization is submitted: an authorization that lands
-    /// while `db` is missing either one delegates an account this executor cannot rebuild.
-    ///
     /// # Errors
-    /// Returns an error if the signer cannot be rebuilt from `db`, if the database cannot be
-    /// written, or if there is a RPC error.
+    /// Returns an error if there is a RPC error.
     pub async fn new_with_implementation(
         signer: Arc<dyn Signer>,
         implementation: Address,
         provider: Arc<dyn NetworkEndpoint>,
-        db: Arc<dyn Database>,
     ) -> Result<Self, SimpleExecutorError> {
-        signer
-            .persist_and_rebuild(BuildContext::new(provider.clone(), db.clone()))
-            .await?;
-        db.put_implementation(&implementation).await?;
         Self::authorize_if_missing(implementation, &signer, provider.as_ref()).await?;
 
         let delegate = SimpleDelegate::new_with_implementation(
@@ -134,26 +100,7 @@ impl SimpleExecutor {
             delegate,
             wallet,
             provider,
-            db,
         })
-    }
-
-    /// Creates a new `SimpleExecutor` instance from the given context.
-    ///
-    /// # Errors
-    /// Errors if the signer cannot be retrieved from the database or if the `SimpleExecutor` cannot
-    /// be created (see [`SimpleExecutor::new`]).
-    pub async fn from_context(ctx: BuildContext) -> Result<Box<dyn Executor>, SimpleExecutorError> {
-        let tag = ctx.db.get_signer_tag().await?;
-        let signer: Arc<dyn Signer> =
-            Arc::from(Factory::<dyn Signer>::build(&tag, ctx.clone()).await?);
-        let provider = ctx.provider;
-        let db = ctx.db;
-
-        let implementation = db.get_implementation().await?;
-        let executor =
-            SimpleExecutor::new_with_implementation(signer, implementation, provider, db).await?;
-        Ok(Box::new(executor))
     }
 
     /// Submits the 7702 authorization transaction on-chain if the delegate is not already authorized
@@ -264,142 +211,5 @@ impl SimpleExecutor {
 impl From<SimpleExecutorError> for ExecutorError {
     fn from(err: SimpleExecutorError) -> Self {
         ExecutorError::Other(Box::new(err))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloy_primitives::{Bytes, U64};
-    use alloy_signer_local::PrivateKeySigner;
-    use alloy_transport::mock::Asserter;
-
-    use super::*;
-    use crate::{
-        database::memory::MemoryDatabase,
-        delegate::simple::delegation_designator_code,
-        signer::simple::{SIMPLE_SIGNER_TAG, SimpleSigner},
-        test_support::mocked_provider,
-    };
-
-    /// The address is the one the stored key belongs to.
-    async fn seeded_db() -> (Arc<dyn Database>, Address) {
-        let db: Arc<dyn Database> = Arc::new(MemoryDatabase::new());
-        let signer = SimpleSigner::new(PrivateKeySigner::random().credential().clone(), &db)
-            .await
-            .expect("build signer");
-        db.put_signer_tag(signer.tag()).await.expect("store tag");
-        db.put_implementation(&SIMPLE_DELEGATE_ADDRESS)
-            .await
-            .expect("store implementation");
-        (db, signer.address())
-    }
-
-    #[tokio::test]
-    async fn from_context_rebuilds_the_signer_named_by_the_stored_tag() {
-        let (db, address) = seeded_db().await;
-        let asserter = Asserter::new();
-        // The delegation lookup runs twice, once for `authorize_if_missing` and once for the
-        // delegate itself, and the delegate then reads the network id for its EIP-712 domain.
-        asserter.push_success(&delegation_designator_code(SIMPLE_DELEGATE_ADDRESS));
-        asserter.push_success(&delegation_designator_code(SIMPLE_DELEGATE_ADDRESS));
-        asserter.push_success(&U64::from(1));
-
-        let executor =
-            SimpleExecutor::from_context(BuildContext::new(mocked_provider(&asserter), db.clone()))
-                .await
-                .expect("rebuild from the stored tag");
-
-        assert_eq!(
-            executor.id(),
-            ExecutorId::Address(address),
-            "the rebuilt executor must belong to the key the stored tag names",
-        );
-    }
-
-    /// The ordering [`SimpleExecutor::new_with_implementation`] promises: nothing is
-    /// authorized on-chain until the database can rebuild what was authorized.
-    #[tokio::test]
-    async fn the_database_is_written_before_any_authorization_is_attempted() {
-        let db: Arc<dyn Database> = Arc::new(MemoryDatabase::new());
-        let signer: Arc<dyn Signer> = Arc::new(
-            SimpleSigner::new(PrivateKeySigner::random().credential().clone(), &db)
-                .await
-                .expect("build signer"),
-        );
-        let asserter = Asserter::new();
-        // Undelegated, so the build goes on to authorize and runs out of queued responses.
-        asserter.push_success(&Bytes::new());
-
-        let result = SimpleExecutor::new_with_implementation(
-            signer,
-            SIMPLE_DELEGATE_ADDRESS,
-            mocked_provider(&asserter),
-            db.clone(),
-        )
-        .await;
-
-        assert!(result.is_err(), "the authorization has no chain to land on");
-        assert_eq!(
-            db.get_signer_tag().await.expect("tag stored"),
-            SIMPLE_SIGNER_TAG,
-        );
-        db.get_implementation()
-            .await
-            .expect("implementation stored");
-    }
-
-    #[tokio::test]
-    async fn from_context_fails_before_the_chain_when_no_tag_is_stored() {
-        let db: Arc<dyn Database> = Arc::new(MemoryDatabase::new());
-        let asserter = Asserter::new();
-        asserter.push_success(&delegation_designator_code(SIMPLE_DELEGATE_ADDRESS));
-
-        let result =
-            SimpleExecutor::from_context(BuildContext::new(mocked_provider(&asserter), db)).await;
-
-        let Err(error) = result else {
-            panic!("there is nothing to rebuild from");
-        };
-        assert!(
-            matches!(
-                error,
-                SimpleExecutorError::SignerDatabase(SimpleSignerDatabaseError::MissingSignerTag)
-            ),
-            "expected a missing tag to be reported as such, got {error}",
-        );
-        assert_eq!(
-            asserter.read_q().len(),
-            1,
-            "a build with no signer to rebuild must not reach the chain",
-        );
-    }
-
-    #[tokio::test]
-    async fn from_context_fails_before_the_chain_when_the_tag_names_an_unrebuildable_signer() {
-        let db: Arc<dyn Database> = Arc::new(MemoryDatabase::new());
-        db.put_signer_tag(SIMPLE_SIGNER_TAG)
-            .await
-            .expect("store tag");
-        db.put_implementation(&SIMPLE_DELEGATE_ADDRESS)
-            .await
-            .expect("store implementation");
-        let asserter = Asserter::new();
-        asserter.push_success(&delegation_designator_code(SIMPLE_DELEGATE_ADDRESS));
-
-        let result =
-            SimpleExecutor::from_context(BuildContext::new(mocked_provider(&asserter), db)).await;
-
-        let Err(error) = result else {
-            panic!("the tag names a signer whose key was never stored");
-        };
-        assert!(
-            matches!(error, SimpleExecutorError::Factory(_)),
-            "expected the factory to refuse, got {error}",
-        );
-        assert_eq!(
-            asserter.read_q().len(),
-            1,
-            "a build whose signer cannot be rebuilt must not reach the chain",
-        );
     }
 }

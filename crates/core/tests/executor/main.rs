@@ -7,7 +7,6 @@ use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::sol;
 use edw_core::{
     call::Call,
-    database::{Database, memory::MemoryDatabase},
     executor::{Executor, simple::SimpleExecutor},
     network::{NetworkEndpoint, SimpleNetworkEndpoint},
     signer::{Signer, simple::SimpleSigner},
@@ -52,14 +51,12 @@ async fn test_simple_executor() -> Result<(), Box<dyn std::error::Error>> {
         "Deployed SimpleDelegate contract at: {:?}",
         delegate_address
     );
-    let executor_db: Arc<dyn Database> = Arc::new(MemoryDatabase::default());
     let executor_signer: Arc<dyn Signer> =
-        Arc::new(SimpleSigner::new(executor_signer.credential().clone(), &executor_db).await?);
+        Arc::new(SimpleSigner::from_key(executor_signer.credential().clone()));
     let executor = SimpleExecutor::new_with_implementation(
         executor_signer,
         delegate_address,
         endpoint.clone(),
-        executor_db,
     )
     .await?;
     info!("Created SimpleExecutor with ID {:?}", executor.id());

@@ -5,8 +5,7 @@ use clap::Args;
 use edw_core::{
     asset::{AssetId, NATIVE_DECIMALS, format_amount},
     balance::{self, AssetTotals, VaultBalances},
-    factory::FactoryError,
-    instance::Instance,
+    instance::{Instance, InstanceError},
     network::NetworkEndpoint,
     profile::ProfileRecord,
     vault::{Balance, Vault, Visibility, db::VaultRecord},
@@ -76,10 +75,10 @@ enum VaultStatus {
     Unavailable,
 }
 
-/// A vault whose factory failed, so its id and visibility are unknown.
+/// A vault that failed to build, so its id and visibility are unknown.
 struct UnbuiltVault {
     record: VaultRecord,
-    error: FactoryError,
+    error: InstanceError,
 }
 
 #[derive(Serialize)]
@@ -392,7 +391,7 @@ mod tests {
     fn a_vault_that_failed_to_build_is_unavailable_without_an_id() {
         let unbuilt = [UnbuiltVault {
             record: VaultRecord::new("no-such-vault"),
-            error: FactoryError::NotFound("no-such-vault".to_string()),
+            error: InstanceError::UnknownVaultTag("no-such-vault".to_string()),
         }];
         let rows = vault_rows(&[Asset::native("eth".to_string())], &[], &unbuilt).unwrap();
         assert!(matches!(rows[0].status, VaultStatus::Unavailable));

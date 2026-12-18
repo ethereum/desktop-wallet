@@ -2586,7 +2586,6 @@ dependencies = [
  "clap",
  "clap-verbosity-flag",
  "edw-core",
- "inventory",
  "libc",
  "rpassword",
  "serde",
@@ -2623,7 +2622,6 @@ dependencies = [
  "chacha20poly1305",
  "futures",
  "hkdf",
- "inventory",
  "kohaku-fork-kit",
  "kohaku-stealth",
  "kohaku-userop-kit",
@@ -3501,15 +3499,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "generic-array",
-]
-
-[[package]]
-name = "inventory"
-version = "0.3.25"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6928282826c822ad91bf1c9a1cb90a30ba1c26770749929b4656cd6be829cd7c"
-dependencies = [
- "rustversion",
 ]
 
 [[package]]

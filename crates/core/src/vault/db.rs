@@ -19,7 +19,7 @@ pub trait VaultDb: Database {
     }
 }
 
-/// Which factory builds a vault, and the scope its own records live in.
+/// Which kind of vault this is, and the scope its own records live in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultRecord {
     pub tag: String,

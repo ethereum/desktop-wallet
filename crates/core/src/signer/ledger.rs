@@ -49,8 +49,6 @@ pub struct LedgerDevice {
 }
 
 /// A [`Signer`] for one standard address on a connected Ledger.
-///
-/// Not registered with the signer factory, so an executor or vault cannot be persisted over it.
 pub struct LedgerAccount {
     signer: LedgerSigner,
     requests: Requests,
