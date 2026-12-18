@@ -9,16 +9,12 @@ use edw_core::{
     instance::Instance,
     network::NetworkEndpoint,
     profile::ProfileRecord,
-    vault::{
-        Balance, Vault, Visibility,
-        db::VaultRecord,
-        tornadocash::{UnspentNote, unspent_holdings},
-    },
+    vault::{Balance, Vault, Visibility, db::VaultRecord},
 };
 use serde::Serialize;
 
 use crate::{
-    GlobalArgs, failure,
+    GlobalArgs,
     profile::{ProfileArg, ProfileSummary},
     report::Report,
 };
@@ -27,7 +23,7 @@ use crate::{
 pub struct BalanceArgs {
     #[command(flatten)]
     profile: ProfileArg,
-    /// Also list each vault's balance and each unspent Tornado note.
+    /// Also list each vault's balance.
     #[arg(long)]
     detailed: bool,
 }
@@ -101,23 +97,12 @@ struct VaultRow {
 }
 
 #[derive(Serialize)]
-struct TornadoNoteRow {
-    pool: String,
-    amount: String,
-    #[serde(skip_serializing_if = "is_false")]
-    pending: bool,
-}
-
-#[derive(Serialize)]
 struct BalanceReport {
     profile: ProfileSummary,
     complete: bool,
     assets: Vec<AssetRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vaults: Option<Vec<VaultRow>>,
-    /// Unspent Tornado notes. Present only with `--detailed`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tornado_notes: Option<Vec<TornadoNoteRow>>,
 }
 
 impl Asset {
@@ -187,43 +172,21 @@ impl BalanceArgs {
             }
         }
 
-        let tornado = read_tornado(&instance, &profile, endpoint).await;
-        let (holdings, tornado_ok) = match tornado {
-            Ok(holdings) => (holdings, true),
-            Err(error) => {
-                eprintln!(
-                    "Could not read Tornado notes: {}",
-                    failure::describe(&error)
-                );
-                (Vec::new(), false)
-            }
-        };
         let vaults = self
             .detailed
             .then(|| vault_rows(&assets, &read, &unbuilt))
             .transpose()?;
-        let holdings: Vec<UnspentNote> = holdings
-            .into_iter()
-            .filter(|note| assets.iter().any(|asset| asset.id == note.asset))
-            .collect();
-        let mut totals = balance::totals(&read, assets.len());
-        fold_tornado(&assets, &mut totals, &holdings);
-        let tornado_notes = (self.detailed && tornado_ok)
-            .then(|| note_rows(&holdings))
-            .transpose()?;
+        let totals = balance::totals(&read, assets.len());
 
         BalanceReport {
-            profile: ProfileSummary::load(&instance, &profile).await?,
-            complete: tornado_ok
-                && unbuilt.is_empty()
-                && read.iter().all(|vault| vault.balances.is_ok()),
+            profile: ProfileSummary::new(&profile),
+            complete: unbuilt.is_empty() && read.iter().all(|vault| vault.balances.is_ok()),
             assets: assets
                 .iter()
                 .zip(&totals)
                 .map(|(asset, totals)| asset.row(totals))
                 .collect::<anyhow::Result<_>>()?,
             vaults,
-            tornado_notes,
         }
         .emit(global.mode())
     }
@@ -241,7 +204,7 @@ impl fmt::Display for BalanceAmounts {
 
 impl Report for BalanceReport {
     const KIND: &'static str = "edw/balance";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 }
 
 impl fmt::Display for BalanceReport {
@@ -284,9 +247,6 @@ impl fmt::Display for BalanceReport {
                     .collect();
                 write_table(f, "  ", &["asset", "balance"], &rows)?;
             }
-        }
-        if let Some(notes) = &self.tornado_notes {
-            write!(f, "{}", tornado_lines(notes))?;
         }
         Ok(())
     }
@@ -365,66 +325,6 @@ fn vault_asset_rows(assets: &[Asset], balances: &[Balance]) -> anyhow::Result<Ve
         .collect()
 }
 
-async fn read_tornado(
-    instance: &Instance,
-    profile: &ProfileRecord,
-    endpoint: Arc<dyn NetworkEndpoint>,
-) -> anyhow::Result<Vec<UnspentNote>> {
-    let notes = instance.open_tornado_notes(profile, endpoint).await?;
-    Ok(unspent_holdings(&notes.notes().await?))
-}
-
-/// Adds unspent Tornado notes to the private column of an asset the profile already shows.
-///
-/// A note for any other token is left out. Hiding that token hides its Tornado balance too.
-fn fold_tornado(assets: &[Asset], totals: &mut [AssetTotals], notes: &[UnspentNote]) {
-    for note in notes {
-        let Some(index) = assets.iter().position(|asset| asset.id == note.asset) else {
-            continue;
-        };
-        let side = &mut totals[index].private;
-        if note.pending {
-            side.pending = side.pending.saturating_add(note.amount_wei);
-        } else {
-            side.spendable = side.spendable.saturating_add(note.amount_wei);
-        }
-    }
-}
-
-fn note_rows(notes: &[UnspentNote]) -> anyhow::Result<Vec<TornadoNoteRow>> {
-    notes
-        .iter()
-        .map(|note| {
-            Ok(TornadoNoteRow {
-                pool: note.pool_id.clone(),
-                amount: format!(
-                    "{} {}",
-                    format_amount(note.amount_wei, note.decimals)?,
-                    note.symbol
-                ),
-                pending: note.pending,
-            })
-        })
-        .collect()
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
-fn tornado_lines(notes: &[TornadoNoteRow]) -> String {
-    if notes.is_empty() {
-        return "\n\ntornado\n  no notes".to_string();
-    }
-    let mut lines = vec!["\n\ntornado".to_string()];
-    for note in notes {
-        let pending = if note.pending { "  pending" } else { "" };
-        lines.push(format!("\n  {}  {}{pending}", note.amount, note.pool));
-    }
-    lines.concat()
-}
-
 fn write_table(
     f: &mut fmt::Formatter<'_>,
     indent: &str,
@@ -486,83 +386,6 @@ mod tests {
         let rows = vault_rows(&[Asset::native("eth".to_string())], &read, &[]).unwrap();
         assert!(matches!(rows[0].status, VaultStatus::Unavailable));
         assert!(rows[0].error.is_some());
-    }
-
-    fn holding(asset: AssetId, amount: u64, pending: bool) -> UnspentNote {
-        let (symbol, token) = match &asset {
-            AssetId::Native => ("eth".to_string(), None),
-            AssetId::Erc20(address) => ("dai".to_string(), Some(*address)),
-        };
-        UnspentNote {
-            asset,
-            symbol,
-            decimals: 18,
-            token,
-            amount_wei: U256::from(amount),
-            pending,
-            pool_id: "eth-0.1-1".to_string(),
-        }
-    }
-
-    #[test]
-    fn tornado_notes_join_a_shown_asset_and_skip_a_hidden_token() {
-        let dai = Address::repeat_byte(0xaa);
-        let assets = vec![Asset::native("eth".to_string())];
-        let mut totals = vec![AssetTotals {
-            public: Balance::spendable(U256::from(5_u64)),
-            private: Balance::default(),
-        }];
-        fold_tornado(
-            &assets,
-            &mut totals,
-            &[
-                holding(AssetId::Native, 10, false),
-                holding(AssetId::Native, 1, true),
-                holding(AssetId::Erc20(dai), 100, false),
-            ],
-        );
-        assert_eq!(totals[0].private.spendable, U256::from(10_u64));
-        assert_eq!(totals[0].private.pending, U256::from(1_u64));
-        assert_eq!(totals[0].public.spendable, U256::from(5_u64));
-        assert_eq!(assets.len(), 1);
-
-        let assets = vec![
-            Asset::native("eth".to_string()),
-            Asset {
-                symbol: "DAI".to_string(),
-                address: Some(dai.to_string()),
-                decimals: 18,
-                id: AssetId::Erc20(dai),
-            },
-        ];
-        let mut totals = vec![AssetTotals::default(), AssetTotals::default()];
-        fold_tornado(
-            &assets,
-            &mut totals,
-            &[holding(AssetId::Erc20(dai), 100, false)],
-        );
-        assert_eq!(totals[1].private.spendable, U256::from(100_u64));
-    }
-
-    #[test]
-    fn detailed_tornado_section_lists_each_note() {
-        assert_eq!(tornado_lines(&[]), "\n\ntornado\n  no notes");
-        let lines = tornado_lines(&[
-            TornadoNoteRow {
-                pool: "eth-0.1-1".to_string(),
-                amount: "0.1 eth".to_string(),
-                pending: false,
-            },
-            TornadoNoteRow {
-                pool: "eth-1-1".to_string(),
-                amount: "1 eth".to_string(),
-                pending: true,
-            },
-        ]);
-        assert_eq!(
-            lines,
-            "\n\ntornado\n  0.1 eth  eth-0.1-1\n  1 eth  eth-1-1  pending"
-        );
     }
 
     #[test]

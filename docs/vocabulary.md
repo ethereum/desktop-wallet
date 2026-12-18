@@ -81,8 +81,6 @@ A config resolves at runtime into a connection that must serve that network.
 
 A **bundler config** is the ordered list of bundler URLs for user operations. The first is tried first. Each later URL is a fallback. Mainnet and Sepolia start on `https://public.pimlico.io/v2/{chainId}/rpc`. Once the list has a URL, the last one cannot be removed.
 
-An **indexer config** is the pool indexer's URL and whether it is on. Mainnet starts on `https://saga.gordosoluciones.xyz` and Sepolia on `https://saga.gordosoluciones.xyz/sepolia`, both on. Turning it off keeps the URL. Pool sync then reads the RPC only.
-
 ## Flashcall
 
 The atomic execution of a set of calls that (1) fund an address, (2) interact with a contract, and (3) defund the address, all in a single transaction.

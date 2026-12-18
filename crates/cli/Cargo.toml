@@ -7,8 +7,6 @@ edition = "2024"
 clap = { version = "4.6.6", features = ["derive", "env"] }
 
 alloy-primitives = { workspace = true }
-alloy-signer = { workspace = true }
-alloy-signer-local = { workspace = true }
 clap-verbosity-flag = { workspace = true }
 edw-core = { workspace = true }
 libc = "0.2"
@@ -16,7 +14,6 @@ rpassword = { workspace = true }
 zeroize = { workspace = true }
 
 tokio = { workspace = true }
-futures = { workspace = true }
 async-trait = { workspace = true }
 
 inventory = { workspace = true }

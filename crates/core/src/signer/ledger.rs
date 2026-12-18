@@ -1,16 +1,13 @@
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc, PoisonError,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use alloy_consensus::SignableTransaction;
 use alloy_dyn_abi::TypedData;
 use alloy_eips::eip7702::Authorization;
 use alloy_network::TxSigner;
-use alloy_primitives::{Address, B256, ChainId, Signature, address};
+use alloy_primitives::{Address, B256, Signature, address};
 use alloy_signer::Signer as AlloySigner;
 use alloy_signer_ledger::{
     HDPath, LedgerError, LedgerSigner,
@@ -20,14 +17,12 @@ use alloy_signer_ledger::{
         transports::{Ledger, LedgerAsync, native::NativeTransportError},
     },
 };
-use alloy_sol_types::{Eip712Domain, SolStruct};
 use futures::lock::Mutex;
 use tokio::sync::OnceCell;
-use zeroize::Zeroizing;
 
 use crate::{
     mnemonic::{
-        self, MnemonicError,
+        MnemonicError,
         scan::{EoaScan, scan_with},
     },
     network::NetworkEndpoint,
@@ -61,31 +56,9 @@ pub struct LedgerAccount {
     requests: Requests,
 }
 
-/// The Tornado note key of one profile on a connected Ledger.
-///
-/// A repeated message is signed from memory, wiped when the signer is dropped. Only EDW Signer
-/// derives the note key, and it signs only with Blind signing on.
-pub struct LedgerNoteSigner {
-    signer: LedgerSigner,
-    requests: Requests,
-    signatures: SignatureCache,
-}
-
 /// Numbers the requests made on one connection, so each can be matched to the device's screen.
 #[derive(Clone, Default)]
 struct Requests(Arc<AtomicUsize>);
-
-/// Note signatures by EIP-712 signing hash, so a command asks the device once per note.
-///
-/// Boxed, so a growing table moves pointers and leaves no copy of a signature behind.
-#[derive(Default)]
-struct SignatureCache(std::sync::Mutex<HashMap<B256, Box<Zeroizing<[u8; 65]>>>>);
-
-struct TypedDataRequest {
-    hash: B256,
-    domain: B256,
-    message: B256,
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerAccountError {
@@ -140,21 +113,6 @@ impl LedgerDevice {
         })
     }
 
-    pub(crate) async fn ledger_note_signer(
-        &self,
-        profile_index: u32,
-    ) -> Result<LedgerNoteSigner, LedgerAccountError> {
-        let signer = self
-            .signer(note_path(profile_index)?)
-            .await
-            .map_err(note_key_error)?;
-        Ok(LedgerNoteSigner {
-            signer,
-            requests: self.requests.clone(),
-            signatures: SignatureCache::default(),
-        })
-    }
-
     /// The device's address at `m/44'/60'/0'/0/0`, which tells one seed from another.
     ///
     /// # Errors
@@ -201,74 +159,6 @@ impl LedgerDevice {
 
     async fn signer(&self, path: HDPath) -> Result<LedgerSigner, LedgerAccountError> {
         Ok(LedgerSigner::new_with_transport(path, None, self.transport.clone()).await?)
-    }
-}
-
-impl LedgerNoteSigner {
-    async fn sign_once(
-        &self,
-        request: TypedDataRequest,
-        sign: impl Future<Output = alloy_signer::Result<Signature>>,
-    ) -> alloy_signer::Result<Signature> {
-        if let Some(signature) = self.signatures.get(&request.hash) {
-            return Ok(signature);
-        }
-        self.requests
-            .announce(&typed_data_request(request.domain, request.message));
-        let signature = sign
-            .await
-            .map_err(|error| alloy_signer::Error::other(typed_data_error(error)))?;
-        if signature.recover_address_from_prehash(&request.hash)? != self.address() {
-            return Err(alloy_signer::Error::other(LedgerAccountError::WrongDevice));
-        }
-        self.signatures.insert(request.hash, &signature);
-        Ok(signature)
-    }
-}
-
-#[async_trait::async_trait]
-impl AlloySigner for LedgerNoteSigner {
-    async fn sign_hash(&self, hash: &B256) -> alloy_signer::Result<Signature> {
-        self.signer.sign_hash(hash).await
-    }
-
-    async fn sign_typed_data<T: SolStruct + Send + Sync>(
-        &self,
-        payload: &T,
-        domain: &Eip712Domain,
-    ) -> alloy_signer::Result<Signature> {
-        let request = TypedDataRequest {
-            hash: payload.eip712_signing_hash(domain),
-            domain: domain.separator(),
-            message: payload.eip712_hash_struct(),
-        };
-        self.sign_once(request, self.signer.sign_typed_data(payload, domain))
-            .await
-    }
-
-    async fn sign_dynamic_typed_data(
-        &self,
-        payload: &TypedData,
-    ) -> alloy_signer::Result<Signature> {
-        let request = TypedDataRequest {
-            hash: payload.eip712_signing_hash()?,
-            domain: payload.domain.separator(),
-            message: payload.hash_struct()?,
-        };
-        self.sign_once(request, self.signer.sign_dynamic_typed_data(payload))
-            .await
-    }
-
-    fn address(&self) -> Address {
-        AlloySigner::address(&self.signer)
-    }
-
-    fn chain_id(&self) -> Option<ChainId> {
-        AlloySigner::chain_id(&self.signer)
-    }
-
-    fn set_chain_id(&mut self, chain_id: Option<ChainId>) {
-        AlloySigner::set_chain_id(&mut self.signer, chain_id);
     }
 }
 
@@ -365,21 +255,6 @@ impl Requests {
     }
 }
 
-impl SignatureCache {
-    fn get(&self, hash: &B256) -> Option<Signature> {
-        let signatures = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let bytes = signatures.get(hash)?;
-        Signature::from_raw_array(bytes).ok()
-    }
-
-    fn insert(&self, hash: B256, signature: &Signature) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(hash, Box::new(Zeroizing::new(signature.as_bytes())));
-    }
-}
-
 fn device_failure(error: &alloy_signer::Error) -> Option<&LedgerError> {
     match error {
         alloy_signer::Error::Other(source) => source.downcast_ref::<LedgerError>(),
@@ -424,16 +299,6 @@ fn authorization_error(error: LedgerError) -> LedgerAccountError {
     }
 }
 
-/// The store Ethereum app refuses the note path with `0x6A80`.
-fn note_key_error(error: LedgerAccountError) -> LedgerAccountError {
-    match error {
-        LedgerAccountError::Device(LedgerError::LedgerError(TransportError::BadRetcode(
-            APDUResponseCodes::InvalidData,
-        ))) => LedgerAccountError::NotReady,
-        error => error,
-    }
-}
-
 /// A locked Ledger is not found, and with no app open the signer reports the status as an empty
 /// response. The transport names `0x6804` a locked device, and `0x6D00` and `0x6E00` reject an
 /// instruction or class the open app does not know.
@@ -465,11 +330,6 @@ fn standard_path(address_index: u32, profile_index: u32) -> Result<HDPath, Ledge
     )))
 }
 
-fn note_path(profile_index: u32) -> Result<HDPath, LedgerAccountError> {
-    check_unhardened(profile_index)?;
-    Ok(HDPath::Other(mnemonic::note_path(profile_index)))
-}
-
 fn check_unhardened(index: u32) -> Result<(), LedgerAccountError> {
     if index >= HARDENED {
         return Err(LedgerAccountError::Index(index));
@@ -483,24 +343,6 @@ mod tests {
 
     fn device_status(code: APDUResponseCodes) -> alloy_signer::Error {
         alloy_signer::Error::other(LedgerError::LedgerError(TransportError::BadRetcode(code)))
-    }
-
-    #[test]
-    fn a_cached_signature_recovers_the_same_signer() {
-        let key = alloy_signer_local::PrivateKeySigner::from_slice(&[1; 32]).unwrap();
-        let hash = B256::repeat_byte(7);
-        let cache = SignatureCache::default();
-        cache.insert(
-            hash,
-            &alloy_signer::SignerSync::sign_hash_sync(&key, &hash).unwrap(),
-        );
-
-        let cached = cache.get(&hash).unwrap();
-
-        assert_eq!(
-            cached.recover_address_from_prehash(&hash).unwrap(),
-            key.address()
-        );
     }
 
     #[test]
@@ -540,15 +382,6 @@ mod tests {
         let error = typed_data_error(device_status(APDUResponseCodes::InvalidData));
 
         assert!(matches!(error, LedgerAccountError::BlindSigningOff));
-    }
-
-    #[test]
-    fn the_note_path_refused_by_another_app_is_not_ready() {
-        let error = note_key_error(LedgerAccountError::from(LedgerError::LedgerError(
-            TransportError::BadRetcode(APDUResponseCodes::InvalidData),
-        )));
-
-        assert!(matches!(error, LedgerAccountError::NotReady));
     }
 
     #[test]

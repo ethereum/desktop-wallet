@@ -103,16 +103,6 @@ impl NetworkViewArgs {
                 });
             }
         }
-        let indexer = instance.indexer_config().await?;
-        let indexer_active = indexer.enabled && indexer.url.is_some();
-        endpoints.push(EndpointLine {
-            service: "indexer".to_string(),
-            name: None,
-            url: indexer.url,
-            active: indexer_active,
-            block_range: None,
-            interval_ms: None,
-        });
         NetworkViewReport {
             network: network.id.to_string(),
             network_id: network.id.0,
@@ -137,10 +127,6 @@ fn endpoint_line(endpoint: &EndpointLine) -> String {
             endpoint.block_range.unwrap_or(0),
             interval_label(endpoint.interval_ms.unwrap_or(0))
         ),
-        "indexer" => match &endpoint.url {
-            Some(url) => format!("indexer {url} {state}"),
-            None => format!("indexer {state}"),
-        },
         "bundler" => match &endpoint.url {
             Some(url) => format!("bundler {url} {state}"),
             None => format!("bundler {state}"),

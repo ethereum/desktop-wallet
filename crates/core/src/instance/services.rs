@@ -1,9 +1,7 @@
 use reqwest::Url;
 
 use super::{Instance, InstanceError};
-use crate::network::{
-    IndexerConfig, bundler_config::default_bundler_urls, db::NetworkDb, http::parse_http_url,
-};
+use crate::network::{bundler_config::default_bundler_urls, db::NetworkDb, http::parse_http_url};
 
 impl Instance {
     /// Bundler URLs in fallback order. Seeds the chain's default the first time the record is
@@ -43,36 +41,6 @@ impl Instance {
         self.bundler_urls().await
     }
 
-    /// The indexer. Seeds the chain's default the first time the record is missing.
-    pub async fn indexer_config(&self) -> Result<IndexerConfig, InstanceError> {
-        let records = self.network_db();
-        if let Some(config) = records.get_indexer_config().await? {
-            return Ok(config);
-        }
-        let config = IndexerConfig::default_for(self.network.id);
-        records.put_indexer_config(&config).await?;
-        Ok(config)
-    }
-
-    /// Replaces the indexer URL and leaves on or off as it is.
-    pub async fn set_indexer_url(&self, url: &str) -> Result<IndexerConfig, InstanceError> {
-        let mut config = self.indexer_config().await?;
-        config.url = Some(normalize_url(url)?);
-        self.network_db().put_indexer_config(&config).await?;
-        Ok(config)
-    }
-
-    /// Turns the indexer on or off. On requires a URL. Off keeps the URL.
-    pub async fn set_indexer_enabled(&self, enabled: bool) -> Result<IndexerConfig, InstanceError> {
-        let mut config = self.indexer_config().await?;
-        if enabled && config.url.is_none() {
-            return Err(InstanceError::IndexerUrlRequired);
-        }
-        config.enabled = enabled;
-        self.network_db().put_indexer_config(&config).await?;
-        Ok(config)
-    }
-
     /// The chain's default bundler list, when none is stored yet.
     pub(super) async fn install_default_bundler_config(&self) -> Result<(), InstanceError> {
         if self.network_db().get_bundler_config().await?.is_some() {
@@ -80,16 +48,6 @@ impl Instance {
         }
         let urls = default_bundler_urls(self.network.id);
         self.network_db().put_bundler_config(&urls).await?;
-        Ok(())
-    }
-
-    /// The chain's default indexer, when none is stored yet.
-    pub(super) async fn install_default_indexer_config(&self) -> Result<(), InstanceError> {
-        if self.network_db().get_indexer_config().await?.is_some() {
-            return Ok(());
-        }
-        let config = IndexerConfig::default_for(self.network.id);
-        self.network_db().put_indexer_config(&config).await?;
         Ok(())
     }
 
@@ -145,31 +103,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_local_instance_starts_with_no_bundler_and_the_indexer_off() {
+    async fn a_local_instance_starts_with_no_bundler() {
         let instance = Instance::in_memory(NetworkId(31_337));
         instance.install_default_bundler_config().await.unwrap();
-        instance.install_default_indexer_config().await.unwrap();
         assert!(instance.bundler_urls().await.unwrap().is_empty());
-        let indexer = instance.indexer_config().await.unwrap();
-        assert!(!indexer.enabled);
-        assert!(indexer.url.is_none());
-        let err = instance.set_indexer_enabled(true).await.unwrap_err();
-        assert!(matches!(err, InstanceError::IndexerUrlRequired));
-    }
-
-    #[tokio::test]
-    async fn turning_the_indexer_off_keeps_its_url() {
-        let instance = Instance::in_memory(NetworkId(1));
-        let on = instance.indexer_config().await.unwrap();
-        assert_eq!(on.effective_url(), Some("https://saga.gordosoluciones.xyz"));
-        let off = instance.set_indexer_enabled(false).await.unwrap();
-        assert!(!off.enabled);
-        assert_eq!(off.url.as_deref(), Some("https://saga.gordosoluciones.xyz"));
-        assert!(off.effective_url().is_none());
-        let again = instance.set_indexer_enabled(true).await.unwrap();
-        assert_eq!(
-            again.effective_url(),
-            Some("https://saga.gordosoluciones.xyz")
-        );
     }
 }

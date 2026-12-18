@@ -87,14 +87,6 @@ impl Mnemonic {
         Zeroizing::new(self.inner.to_string())
     }
 
-    /// Tornado note keychain signer at `m/29795'/1'/<profileIndex>'`.
-    /// This matches kohaku-cli's signature-derived Tornado notes.
-    ///
-    /// This is one secp256k1 key. The vault derives every note from its signatures.
-    pub fn keychain_key(&self, profile_index: u32) -> Result<SigningKey, MnemonicError> {
-        self.derive(&note_path(profile_index))
-    }
-
     /// Standard public-address key at `m/44'/60'/<profileIndex>'/0/<address_index>`.
     ///
     /// `profile_index` defaults to `0` when omitted (`None`).
@@ -208,11 +200,6 @@ impl fmt::Debug for MnemonicRecord {
     }
 }
 
-/// The Tornado note key path of `profile_index`, shared by phrase and hardware wallet profiles.
-pub(crate) fn note_path(profile_index: u32) -> String {
-    format!("m/29795'/1'/{profile_index}'")
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -294,17 +281,6 @@ mod tests {
     }
 
     #[test]
-    fn tornado_key_matches_kohaku_cli_keystore() {
-        // derive-railgun-keys Mnemonic.to0xPrivateKey(FIXTURE, "m/29795'/1'/0'")
-        let expected = alloy_primitives::hex::decode_to_array::<_, 32>(
-            "5a0b790023fb11a062d90e7dc5b9164a4829271e006977b93d2618f744604993",
-        )
-        .unwrap();
-        assert_eq!(key_bytes(&fixture().keychain_key(0).unwrap()), expected);
-        assert_ne!(key_bytes(&fixture().keychain_key(1).unwrap()), expected);
-    }
-
-    #[test]
     fn stealth_secret_scheme_3_matches_cast_derivation() {
         // cast wallet private-key "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about" "m/44'/60'/0'/5564'/3'/0'"
         let expected_secret = hex::decode_to_array::<_, 32>(
@@ -369,27 +345,5 @@ mod tests {
             mnemonic.stealth_meta_address_scheme_3(FIRST_INDEX_OUTSIDE_BIP32_RANGE);
 
         assert!(matches!(meta_address_result, Err(MnemonicError::Path(_))));
-    }
-
-    #[tokio::test]
-    async fn tornado_note_matches_kohaku_cli_signature_secrets() {
-        use kohaku_tornadocash::Pool;
-        use kohaku_tornadocash_keychain::Keychain;
-
-        // @kohaku-eth/tornado-cash SignatureSecretManager, accountIndex 0,
-        // FIXTURE, nonce 0, Ethereum 1 ETH pool.
-        let signer = PrivateKeySigner::from_signing_key(fixture().keychain_key(0).unwrap());
-        let hashes = Keychain::new(signer)
-            .note_hashes(0, &[Pool::ETHEREUM_ETHER_1])
-            .await
-            .unwrap();
-        assert_eq!(
-            hashes[0].commitment.to_string(),
-            "0x099917504687de2fdf1ad0ab34b8ba7b8fb1e944922dcbb9db4e3f84f8b165ea"
-        );
-        assert_eq!(
-            hashes[0].nullifier_hash.to_string(),
-            "0x02b7ec937ae334f5881b8c264dd6b887e7bc526c79c7365e067fc2ab9737c3b6"
-        );
     }
 }

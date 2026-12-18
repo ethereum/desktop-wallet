@@ -25,19 +25,16 @@ use crate::{
     report::Report,
     secret_file,
     session::SessionFile,
-    spend::{Keys, ensure_phrase},
+    spend::{connect_seed_device, ensure_phrase},
     unlock,
 };
 
 const ON_DEVICE: &str = "which keeps its recovery phrase on the device";
 
 const PHRASE_MAX_BYTES: u64 = 4096;
-/// kohaku-rs's recovery gap when none is given, which it does not export.
-const DEFAULT_TORNADO_GAP_LIMIT: u64 = 20;
 
 struct Imported {
     profile: ProfileRecord,
-    keys: Keys,
     next_unused: Option<u32>,
     added: Vec<(u32, Address)>,
 }
@@ -52,8 +49,6 @@ pub enum Command {
     Import(ImportArgs),
     /// Scan a profile's addresses again and add an address vault for each one it is missing.
     Rescan(RescanArgs),
-    /// Forget unmined Tornado deposit reservations after syncing their pools. Use after a failed shield; a later mined deposit can be recovered by rescan.
-    ClearPending(ClearPendingArgs),
     /// Set or clear a profile's optional name.
     Rename(RenameArgs),
     /// Show the recovery phrase behind a profile. Runs only at a terminal.
@@ -73,9 +68,6 @@ pub struct ListArgs {}
 #[derive(Args, Debug)]
 #[command(group = ArgGroup::new("phrase").args(["new_phrase", "phrase_of"]))]
 pub struct NewArgs {
-    /// Exclude extended Tornado pools for this profile.
-    #[arg(long)]
-    no_extended_pools: bool,
     /// A name to select the profile by. Prompted for at a terminal.
     #[arg(long)]
     name: Option<String>,
@@ -95,12 +87,6 @@ pub struct NewArgs {
 
 #[derive(Args, Debug)]
 pub struct ImportArgs {
-    /// Exclude extended Tornado pools for this profile.
-    #[arg(long)]
-    no_extended_pools: bool,
-    /// Consecutive unused Tornado nonces to scan (default 20). Increase after abandoned preparations.
-    #[arg(long, hide_short_help = true, value_parser = clap::value_parser!(u64).range(1..))]
-    tornado_gap_limit: Option<u64>,
     /// A name to select the profile by. Prompted for at a terminal.
     #[arg(long)]
     name: Option<String>,
@@ -127,20 +113,8 @@ pub struct RenameArgs {
 
 #[derive(Args, Debug)]
 pub struct RescanArgs {
-    /// Consecutive unused Tornado nonces to scan (default 20). Increase for seed-only recovery.
-    #[arg(long, hide_short_help = true, value_parser = clap::value_parser!(u64).range(1..))]
-    tornado_gap_limit: Option<u64>,
     #[command(flatten)]
     profile: ProfileArg,
-}
-
-#[derive(Args, Debug)]
-pub struct ClearPendingArgs {
-    #[command(flatten)]
-    profile: ProfileArg,
-    /// Clear only this Tornado note nonce. Omit to clear all unmined reservations.
-    #[arg(long)]
-    nonce: Option<u64>,
 }
 
 #[derive(Args, Debug)]
@@ -154,7 +128,6 @@ pub struct ProfileSummary {
     mnemonic_index: u32,
     profile_index: u32,
     name: Option<String>,
-    use_extended_pools: bool,
     #[serde(skip)]
     display_name: String,
 }
@@ -168,8 +141,6 @@ struct ProfileListReport {
 struct NewReport {
     profile: ProfileSummary,
     new_phrase: bool,
-    /// Unspent Tornado notes recovered when the profile reuses a stored phrase.
-    tornado_notes: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -183,28 +154,12 @@ struct ImportReport {
     profile: ProfileSummary,
     addresses: Vec<ScannedAddress>,
     next_unused: Option<u32>,
-    /// Unspent Tornado notes recovered, or `None` when the scan failed or did not run.
-    tornado_notes: Option<u32>,
 }
 
 #[derive(Serialize)]
 struct RescanReport {
     profile: ProfileSummary,
     added: Vec<ScannedAddress>,
-    /// Unspent Tornado notes recovered, or `None` when the scan failed or did not run.
-    tornado_notes: Option<u32>,
-}
-
-#[derive(Serialize)]
-struct ClearPendingReport {
-    profile: ProfileSummary,
-    cleared: Vec<PendingNote>,
-}
-
-#[derive(Serialize)]
-struct PendingNote {
-    nonce: u64,
-    pool: String,
 }
 
 #[derive(Serialize)]
@@ -213,30 +168,25 @@ struct RenameReport {
 }
 
 impl ProfileSummary {
-    pub async fn load(instance: &Instance, profile: &ProfileRecord) -> anyhow::Result<Self> {
-        Ok(Self {
+    pub fn new(profile: &ProfileRecord) -> Self {
+        Self {
             mnemonic_index: profile.mnemonic_index,
             profile_index: profile.profile_index,
             name: profile.name.clone(),
-            use_extended_pools: instance.profile_use_extended_pools(profile).await?,
             display_name: profile.display_name(),
-        })
+        }
     }
 }
 
 impl fmt::Display for ProfileSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.display_name)?;
-        if !self.use_extended_pools {
-            write!(f, " (canonical pools only)")?;
-        }
-        Ok(())
+        write!(f, "{}", self.display_name)
     }
 }
 
 impl Report for ProfileListReport {
     const KIND: &'static str = "edw/profile-list";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 }
 
 impl fmt::Display for ProfileListReport {
@@ -254,19 +204,18 @@ impl fmt::Display for ProfileListReport {
 
 impl Report for NewReport {
     const KIND: &'static str = "edw/profile-new";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 }
 
 impl fmt::Display for NewReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Created profile {}.", self.profile)?;
-        write_tornado_count(f, self.tornado_notes)
+        write!(f, "Created profile {}.", self.profile)
     }
 }
 
 impl Report for ImportReport {
     const KIND: &'static str = "edw/profile-import";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 }
 
 impl fmt::Display for ImportReport {
@@ -283,33 +232,13 @@ impl fmt::Display for ImportReport {
         if let Some(next_unused) = self.next_unused {
             write!(f, "\nnext unused eoa index: {next_unused}")?;
         }
-        write_tornado_count(f, self.tornado_notes)
+        Ok(())
     }
 }
 
 impl Report for RescanReport {
     const KIND: &'static str = "edw/profile-rescan";
-    const VERSION: u32 = 3;
-}
-
-impl Report for ClearPendingReport {
-    const KIND: &'static str = "edw/profile-clear-pending";
-    const VERSION: u32 = 1;
-}
-
-impl fmt::Display for ClearPendingReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "Cleared {} unmined Tornado deposit reservation(s) for {}.",
-            self.cleared.len(),
-            self.profile
-        )?;
-        for note in &self.cleared {
-            write!(f, "\nnonce {}  {}", note.nonce, note.pool)?;
-        }
-        Ok(())
-    }
+    const VERSION: u32 = 4;
 }
 
 impl fmt::Display for RescanReport {
@@ -325,13 +254,13 @@ impl fmt::Display for RescanReport {
                 .collect();
             write!(f, "\nadded addresses {}", addresses.join(" "))?;
         }
-        write_tornado_count(f, self.tornado_notes)
+        Ok(())
     }
 }
 
 impl Report for RenameReport {
     const KIND: &'static str = "edw/profile-rename";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 }
 
 impl fmt::Display for RenameReport {
@@ -347,7 +276,6 @@ impl Command {
             Self::New(args) => args.run(global).await,
             Self::Import(args) => args.run(global).await,
             Self::Rescan(args) => args.run(global).await,
-            Self::ClearPending(args) => args.run(global).await,
             Self::Rename(args) => args.run(global).await,
             Self::RevealPhrase(args) => args.run(global).await,
         }
@@ -361,7 +289,7 @@ impl ListArgs {
         profiles.sort_by_key(ProfileRecord::key);
         let mut summaries = Vec::new();
         for profile in &profiles {
-            summaries.push(ProfileSummary::load(&instance, profile).await?);
+            summaries.push(ProfileSummary::new(profile));
         }
         ProfileListReport {
             profiles: summaries,
@@ -410,11 +338,6 @@ impl NewArgs {
             }
             profile
         };
-        if self.no_extended_pools {
-            instance
-                .set_profile_use_extended_pools(&profile, false)
-                .await?;
-        }
         // A new phrase has never been used, but another wallet may have used a stored one.
         let scan = if shared.is_some() {
             scan(&instance, &profile, None).await
@@ -425,17 +348,9 @@ impl NewArgs {
         instance
             .add_scanned_address_vaults(&profile, scan.as_ref(), first)
             .await?;
-        // A brand-new phrase has no deposits to find. A stored phrase might.
-        let tornado_notes = if shared.is_some() {
-            let keys = Keys::open(&instance, &profile).await?;
-            recover_tornado(&instance, &profile, &keys, None).await
-        } else {
-            None
-        };
         NewReport {
-            profile: ProfileSummary::load(&instance, &profile).await?,
+            profile: ProfileSummary::new(&profile),
             new_phrase: shared.is_none(),
-            tornado_notes,
         }
         .emit(global.mode())
     }
@@ -452,7 +367,6 @@ impl ImportArgs {
         };
         let Imported {
             profile,
-            keys,
             next_unused,
             added,
         } = match imported {
@@ -472,13 +386,10 @@ impl ImportArgs {
                 address: address.to_string(),
             })
             .collect();
-        let tornado_notes =
-            recover_tornado(&instance, &profile, &keys, self.tornado_gap_limit).await;
         ImportReport {
-            profile: ProfileSummary::load(&instance, &profile).await?,
+            profile: ProfileSummary::new(&profile),
             addresses,
             next_unused,
-            tornado_notes,
         }
         .emit(global.mode())
     }
@@ -492,16 +403,13 @@ impl ImportArgs {
         eprintln!("Recovery phrase entered; importing profile...");
         let name = prompt_profile_name(self.name.clone(), input)?;
         let (_, profile) = instance.import_profile(phrase, self.index, name).await?;
-        self.apply_pool_choice(instance, &profile).await?;
         let scan = scan(instance, &profile, None).await;
         let first = instance.standard_address(&profile, 0).await?;
         let added = instance
             .add_scanned_address_vaults(&profile, scan.as_ref(), first)
             .await?;
-        let keys = Keys::open(instance, &profile).await?;
         Ok(Imported {
             profile,
-            keys,
             next_unused: scan.map(|scan| scan.next_unused),
             added,
         })
@@ -517,38 +425,18 @@ impl ImportArgs {
         let device = LedgerDevice::connect().await?;
         let identity = device.identity().await?;
         let first = device.standard_address(0, self.index).await?;
-        eprintln!(
-            "Each Tornado note's secret comes from a Ledger signature, which reaches this \
-             computer whenever the note is shielded, spent, or recovered. Anyone who obtains a \
-             note's signature can spend that note."
-        );
         let (_, profile) = instance
             .import_external_profile(ExternalSigner::Ledger { identity }, self.index, name)
             .await?;
-        self.apply_pool_choice(instance, &profile).await?;
         let scan = scan(instance, &profile, Some(&device)).await;
         let added = instance
             .add_scanned_address_vaults(&profile, scan.as_ref(), first)
             .await?;
         Ok(Imported {
             profile,
-            keys: Keys::Device(Box::new(device)),
             next_unused: scan.map(|scan| scan.next_unused),
             added,
         })
-    }
-
-    async fn apply_pool_choice(
-        &self,
-        instance: &Instance,
-        profile: &ProfileRecord,
-    ) -> Result<(), anyhow::Error> {
-        if self.no_extended_pools {
-            instance
-                .set_profile_use_extended_pools(profile, false)
-                .await?;
-        }
-        Ok(())
     }
 
     fn phrase(&self, input: Input) -> Result<Zeroizing<String>, anyhow::Error> {
@@ -581,8 +469,8 @@ impl RescanArgs {
         let instance = global.open().await?;
         let profile = self.profile.resolve(&instance, global.input()).await?;
         let endpoint = instance.rpc().await?;
-        let keys = Keys::open(&instance, &profile).await?;
-        let added = if let Keys::Device(device) = &keys {
+        let added = if let Some(external) = instance.external_signer(&profile).await? {
+            let device = connect_seed_device(&external).await?;
             let scan = scan_on(
                 &instance,
                 &profile,
@@ -601,10 +489,8 @@ impl RescanArgs {
                 .add_scanned_address_vaults(&profile, Some(&scan), first)
                 .await?
         };
-        let tornado_notes =
-            recover_tornado(&instance, &profile, &keys, self.tornado_gap_limit).await;
         RescanReport {
-            profile: ProfileSummary::load(&instance, &profile).await?,
+            profile: ProfileSummary::new(&profile),
             added: added
                 .iter()
                 .map(|(index, address)| ScannedAddress {
@@ -612,31 +498,6 @@ impl RescanArgs {
                     address: address.to_string(),
                 })
                 .collect(),
-            tornado_notes,
-        }
-        .emit(global.mode())
-    }
-}
-
-impl ClearPendingArgs {
-    pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
-        let instance = global.open().await?;
-        let profile = self.profile.resolve(&instance, global.input()).await?;
-        let endpoint = instance.rpc().await?;
-        let notes = instance.open_tornado_notes(&profile, endpoint).await?;
-        eprintln!("Syncing Tornado pools before clearing unmined reservations...");
-        let cleared = notes
-            .clear_pending(self.nonce)
-            .await?
-            .into_iter()
-            .map(|note| PendingNote {
-                nonce: note.nonce,
-                pool: note.pool.id(),
-            })
-            .collect();
-        ClearPendingReport {
-            profile: ProfileSummary::load(&instance, &profile).await?,
-            cleared,
         }
         .emit(global.mode())
     }
@@ -657,7 +518,7 @@ impl RenameArgs {
             )
             .await?;
         RenameReport {
-            profile: ProfileSummary::load(&instance, &record).await?,
+            profile: ProfileSummary::new(&record),
         }
         .emit(global.mode())
     }
@@ -798,68 +659,6 @@ impl ProfileArg {
                 Ok(several[choice].clone())
             }
         }
-    }
-}
-
-/// Recovers Tornado notes on the current chain, or warns on stderr and returns `None` when the
-/// scan fails.
-async fn recover_tornado(
-    instance: &Instance,
-    profile: &ProfileRecord,
-    keys: &Keys,
-    gap_limit: Option<u64>,
-) -> Option<u32> {
-    let recovered: Result<u32, anyhow::Error> = async {
-        let endpoint = instance.rpc().await?;
-        let vault = crate::spend::open_vault(instance, profile, keys, endpoint).await?;
-        eprintln!("Recovering Tornado notes...");
-        keys.confirm_on_device(&format!(
-            "1 note request per nonce, until {} nonces in a row are unused",
-            gap_limit.unwrap_or(DEFAULT_TORNADO_GAP_LIMIT)
-        ));
-        recover_chain(&vault, gap_limit).await
-    }
-    .await;
-    match recovered {
-        Ok(count) => Some(count),
-        Err(error) => {
-            eprintln!("The Tornado scan failed: {}", failure::describe(&error));
-            None
-        }
-    }
-}
-
-async fn recover_chain<S: alloy_signer::Signer + Send + Sync>(
-    vault: &edw_core::vault::tornadocash::TornadoVault<S>,
-    gap_limit: Option<u64>,
-) -> Result<u32, anyhow::Error> {
-    let recovery = vault.recover_chain_with_gap_and_progress(gap_limit, |index, total, pool| {
-        eprintln!("Syncing Tornado pool {index}/{total}: {pool}");
-    });
-    tokio::pin!(recovery);
-    let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
-    heartbeat.tick().await;
-    let count = loop {
-        tokio::select! {
-            result = &mut recovery => break result?,
-            _ = heartbeat.tick() => eprintln!("Still recovering Tornado notes..."),
-        }
-    };
-    Ok(u32::try_from(count)?)
-}
-
-fn tornado_count_line(count: u32) -> String {
-    match count {
-        0 => "no unspent tornado notes".to_string(),
-        1 => "1 unspent tornado note".to_string(),
-        count => format!("{count} unspent tornado notes"),
-    }
-}
-
-fn write_tornado_count(f: &mut fmt::Formatter<'_>, count: Option<u32>) -> fmt::Result {
-    match count {
-        Some(count) => write!(f, "\n{}", tornado_count_line(count)),
-        None => Ok(()),
     }
 }
 
@@ -1111,30 +910,6 @@ mod tests {
     }
 
     #[test]
-    fn creation_and_import_accept_opt_out_but_default_to_extended() {
-        use clap::Parser;
-        for command in ["new", "import"] {
-            for opt_out in [false, true] {
-                let mut args = vec!["edw", "profile", command];
-                if opt_out {
-                    args.push("--no-extended-pools");
-                }
-                let cli = crate::Cli::try_parse_from(args).expect("valid profile arguments");
-                let crate::Command::Profile(profile) = cli.command else {
-                    panic!("profile command")
-                };
-                let selected = match profile {
-                    Command::New(args) => args.no_extended_pools,
-                    Command::Import(args) => args.no_extended_pools,
-                    _ => panic!("creation command"),
-                };
-                assert_eq!(selected, opt_out);
-            }
-        }
-        assert!(crate::Cli::try_parse_from(["edw", "shield", "--no-extended-pools"]).is_err());
-    }
-
-    #[test]
     fn a_name_shaped_like_another_profiles_key_is_replayed_as_its_own_key() {
         let profiles = [
             ProfileRecord::new(1, 0, Some("alice".into())),
@@ -1147,17 +922,14 @@ mod tests {
     #[test]
     fn every_command_on_one_profile_selects_it_with_dash_p() {
         use clap::Parser;
-        let commands: [&[&str]; 12] = [
+        let commands: [&[&str]; 9] = [
             &["balance"],
             &["receive"],
-            &["shield"],
-            &["unshield"],
             &["transfer"],
             &["asset", "list"],
             &["asset", "add", "DAI"],
             &["asset", "remove", "DAI"],
             &["profile", "rescan"],
-            &["profile", "clear-pending"],
             &["profile", "rename", "bob"],
             &["profile", "reveal-phrase"],
         ];
@@ -1181,12 +953,5 @@ mod tests {
             panic!("rescan command")
         };
         assert_eq!(args.profile.selector.as_deref(), Some("-p"));
-    }
-
-    #[test]
-    fn tornado_count_names_how_many_notes_were_found() {
-        assert_eq!(tornado_count_line(0), "no unspent tornado notes");
-        assert_eq!(tornado_count_line(1), "1 unspent tornado note");
-        assert_eq!(tornado_count_line(3), "3 unspent tornado notes");
     }
 }

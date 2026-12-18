@@ -1,10 +1,9 @@
-use std::{future::Future, sync::Arc};
+use std::future::Future;
 
 use alloy_primitives::Address;
 
 use super::{Instance, InstanceError};
 use crate::{
-    database::{Database, scoped::ScopedDatabase},
     mnemonic::Mnemonic,
     network::NetworkEndpoint,
     profile::{ProfileDb, ProfileError, ProfileRecord},
@@ -100,13 +99,6 @@ impl Instance {
                 .map_err(ProfileError::from)?;
         }
         Ok(())
-    }
-
-    /// The profile scope, then a `tornado` subscope for notes and the sync cursor.
-    #[must_use]
-    pub fn tornado_database(&self, profile: &ProfileRecord) -> Arc<dyn Database> {
-        let profile_db: Arc<dyn Database> = Arc::new(self.profile_db(profile));
-        Arc::new(ScopedDatabase::new(profile_db, b"tornado"))
     }
 }
 

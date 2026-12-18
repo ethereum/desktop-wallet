@@ -4,8 +4,8 @@ use alloy_primitives::{Address, Bytes, U256};
 use clap::Args;
 use edw_core::{
     asset::{
-        Erc20Asset, NATIVE_DECIMALS, erc20_balance, format_amount, parse_amount, simulate_transfer,
-        transfer_call,
+        Erc20Asset, NATIVE_DECIMALS, erc20_balance, format_amount, format_eth, parse_amount,
+        simulate_transfer, transfer_call,
     },
     broadcast::{PreparedTransaction, prepare_call, submit_prepared, submit_user_operation},
     call::Call,
@@ -19,10 +19,7 @@ use edw_core::{
     },
     signer::Signer,
     stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
-    vault::{
-        address::db::DerivedAddress,
-        tornadocash::{TornadoNote, UserOpError, cover_notes, format_eth},
-    },
+    vault::address::db::DerivedAddress,
 };
 use serde::Serialize;
 
@@ -34,19 +31,14 @@ use crate::{
     profile::ProfileArg,
     report::Report,
     spend::{
-        Consent, Keys, ShieldedWithdrawal, account_at, account_by_address, confirm,
-        connect_seed_device, declined, ensure_paymaster, ensure_phrase, first_bundler, keep_fresh,
-        measured, mnemonic, note_eth, open_vault, parse_address, quote_shielded, spend_requests,
+        Consent, account_at, account_by_address, confirm, connect_seed_device, declined,
+        ensure_phrase, first_bundler, mnemonic, parse_address,
     },
-    unshield::{NoteLine, note_lines},
 };
-
-const NOTE_ATTEMPTS: usize = 3;
 
 #[derive(Args, Debug)]
 pub struct TransferArgs {
-    /// An index, a `0x` address of one, or `tornado` to send exactly `--amount` of ETH from
-    /// Tornado notes.
+    /// An index, or a `0x` address of one.
     #[arg(long)]
     from: Option<String>,
     /// An address, an ENS name, or a stealth meta address.
@@ -58,14 +50,12 @@ pub struct TransferArgs {
     /// In the asset's own units, for example `1.5`.
     #[arg(long)]
     amount: Option<String>,
-    /// ETH, or a tracked ERC-20 by symbol or address. Picked at a terminal unless `--from` is
-    /// `tornado`, else ETH.
+    /// ETH, or a tracked ERC-20 by symbol or address. Picked at a terminal, else ETH.
     #[arg(long)]
     asset: Option<String>,
     #[command(flatten)]
     profile: ProfileArg,
-    /// Print the transaction and its fee estimate, then stop without sending. From Tornado, a
-    /// hardware wallet still signs each note the quote spends.
+    /// Print the transaction and its fee estimate, then stop without sending.
     #[arg(long)]
     dry_run: bool,
     #[command(flatten)]
@@ -83,11 +73,7 @@ struct TransferReport {
     asset: String,
     token: Option<String>,
     unsigned: Option<UnsignedLines>,
-    fresh_index: Option<u32>,
-    fresh_address: Option<String>,
-    notes: Vec<NoteLine>,
     fee: Option<String>,
-    change: Option<String>,
     max_fee: Option<String>,
     bundler: Option<String>,
     user_operation: Option<String>,
@@ -137,7 +123,7 @@ struct Plan<'a> {
 
 impl Report for TransferReport {
     const KIND: &'static str = "edw/transfer";
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
 }
 
 impl fmt::Display for TransferReport {
@@ -170,20 +156,10 @@ impl fmt::Display for TransferReport {
                 unsigned.max_priority_fee_per_gas_gwei
             )?;
         }
-        if let (Some(index), Some(address)) = (self.fresh_index, &self.fresh_address) {
-            writeln!(f, "fresh {index} {address}")?;
-        }
-        for note in &self.notes {
-            writeln!(f, "{} {}", note.role, note.amount)?;
-        }
         if let Some(fee) = &self.fee {
             writeln!(f, "fee {fee} ETH")?;
         } else if let Some(max_fee) = &self.max_fee {
             writeln!(f, "max fee {max_fee} ETH")?;
-        }
-        if let Some(change) = &self.change {
-            let bound = if self.fee.is_none() { " at least" } else { "" };
-            writeln!(f, "change{bound} {change} ETH")?;
         }
         if let Some(bundler) = &self.bundler {
             writeln!(f, "bundler {bundler}")?;
@@ -233,11 +209,7 @@ impl Plan<'_> {
                 Asset::Erc20(asset) => Some(asset.address.to_string()),
             },
             unsigned: None,
-            fresh_index: None,
-            fresh_address: None,
-            notes: Vec::new(),
             fee: None,
-            change: None,
             max_fee: None,
             bundler: None,
             user_operation: None,
@@ -258,15 +230,9 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
         args.from.as_deref(),
         input,
         "--from",
-        "From (index, address, or tornado): ",
+        "From (index or address): ",
     )?;
-    let tornado = from.eq_ignore_ascii_case("tornado");
-    let asset = chosen_asset(&instance, &profile, args.asset.as_deref(), input, tornado).await?;
-    if tornado && matches!(asset, Asset::Erc20(_)) {
-        return Err(failure::usage(
-            "Tornado holds only ETH; send an ERC-20 from an account index or address",
-        ));
-    }
+    let asset = chosen_asset(&instance, &profile, args.asset.as_deref(), input).await?;
     let amount = required(
         args.amount.as_deref(),
         input,
@@ -288,11 +254,6 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
     let endpoint = instance.rpc().await?;
     let mut announce_call = None;
     let to = if stealth {
-        if tornado {
-            return Err(failure::usage(
-                "a private send must come from an account index or address, not Tornado",
-            ));
-        }
         ensure_phrase(
             &instance,
             &profile,
@@ -321,9 +282,6 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
         to,
         announce_call,
     };
-    if tornado {
-        return from_tornado(&plan).await;
-    }
     let source = source(&plan, external, &from).await?;
     from_account(&plan, source).await
 }
@@ -442,10 +400,9 @@ async fn chosen_asset(
     profile: &ProfileRecord,
     selector: Option<&str>,
     input: Input,
-    tornado: bool,
 ) -> Result<Asset, anyhow::Error> {
     let Some(selector) = selector else {
-        if tornado || input != Input::Terminal {
+        if input != Input::Terminal {
             return Ok(Asset::Eth);
         }
         return pick_asset(&instance.profile_erc20s(profile).await?, input);
@@ -641,105 +598,6 @@ async fn from_account_batched(
     report.user_operation = Some(submitted.hash);
     report.transaction = Some(submitted.transaction);
     report.emit(plan.global.mode())
-}
-
-async fn from_tornado(plan: &Plan<'_>) -> Result<(), anyhow::Error> {
-    let keys = Keys::open(plan.instance, plan.profile).await?;
-    let vault = open_vault(plan.instance, plan.profile, &keys, plan.endpoint.clone()).await?;
-    eprintln!("Syncing Tornado pools...");
-    let held = vault.store().notes().await?;
-    let fresh = keys
-        .fresh_address(plan.instance, plan.profile, plan.endpoint.as_ref())
-        .await?;
-    let owner = keys
-        .account(fresh.index, plan.profile.profile_index)
-        .await?
-        .signer;
-    let bundler_urls = plan.instance.bundler_urls().await?;
-    let bundler = first_bundler(&bundler_urls)?;
-    let send = [Call::new(plan.to.address, Bytes::new(), plan.amount)];
-    let mut notes = cover_notes(plan.amount, &held)?;
-    let mut attempts = 0;
-    keys.confirm_on_device(&format!(
-        "{}, and 1 more for each note added if the fee leaves them short",
-        spend_requests(&notes)
-    ));
-    let quoted = loop {
-        ensure_paymaster(&notes)?;
-        let quoted = quote_shielded(ShieldedWithdrawal {
-            owner: owner.clone(),
-            endpoint: plan.endpoint.as_ref(),
-            vault: &vault,
-            notes: &notes,
-            asset: &edw_core::vault::tornadocash::Asset::ETH,
-            forward_to: None,
-            minimum_forward: None,
-            tail_calls: &send,
-            bundler_urls: &bundler_urls,
-        })
-        .await;
-        attempts += 1;
-        match quoted.map_err(anyhow::Error::downcast::<UserOpError>) {
-            Ok(quoted) => break quoted,
-            Err(Ok(UserOpError::Short { fee, .. })) if attempts < NOTE_ATTEMPTS => {
-                eprintln!(
-                    "The quoted fee leaves the notes short; selecting the smallest sufficient note sum."
-                );
-                let required = plan.amount.checked_add(fee).ok_or_else(|| {
-                    anyhow::anyhow!("transfer amount plus paymaster fee overflows")
-                })?;
-                notes = cover_notes(required, &held)?;
-            }
-            Err(Ok(error)) => return Err(error.into()),
-            Err(Err(error)) => return Err(error),
-        }
-    };
-    let change = quoted.sum - quoted.fee - plan.amount;
-    let mut report = plan.report("tornado".to_string(), None);
-    report.fresh_index = Some(fresh.index);
-    report.fresh_address = Some(fresh.address.to_string());
-    report.notes = note_lines(&notes);
-    report.max_fee = Some(format_eth(quoted.fee));
-    report.change = Some(format_eth(change));
-    if plan.args.dry_run {
-        return report.emit(plan.global.mode());
-    }
-    let summary = format!(
-        "Transfer {} ETH from tornado to {}.\nWithdraws {} to fresh address {} ({}).\nThe sponsoring {} ETH note pays a fee of up to {} ETH through the Tornado paymaster.\nAt least {} ETH of change stays on the fresh address.\nBundler {}.",
-        format_eth(plan.amount),
-        plan.to,
-        note_amounts(&notes),
-        fresh.index,
-        fresh.address,
-        notes.first().map(note_eth).unwrap_or_default(),
-        format_eth(quoted.fee),
-        format_eth(change),
-        bundler,
-    );
-    if !confirm(plan.input, &plan.args.consent, &summary)? {
-        declined();
-        return Ok(());
-    }
-    keys.confirm_on_device("the EIP-7702 delegation and the user operation");
-    let submitted = quoted.submit().await?;
-    keep_fresh(plan.instance, plan.profile, &fresh).await;
-    let included = submitted.wait().await?;
-    if let Some(cost) = measured(&included).await {
-        report.fee = Some(format_eth(cost.fee));
-        report.change = Some(format_eth(cost.change));
-    }
-    report.bundler = submitted.bundler().or(Some(bundler));
-    report.user_operation = Some(submitted.hash.to_string());
-    report.transaction = Some(included.transaction.to_string());
-    report.emit(plan.global.mode())
-}
-
-fn note_amounts(notes: &[TornadoNote]) -> String {
-    notes
-        .iter()
-        .map(|note| format!("{} ETH", note_eth(note)))
-        .collect::<Vec<_>>()
-        .join(" + ")
 }
 
 fn unsigned(call: &Call, prepared: &PreparedTransaction) -> UnsignedLines {

@@ -43,8 +43,6 @@ pub struct Instance {
 #[derive(Debug, thiserror::Error)]
 pub enum InstanceError {
     #[error(transparent)]
-    Tornado(#[from] crate::vault::tornadocash::TornadoVaultError),
-    #[error(transparent)]
     AddressVaultDatabase(#[from] AddressVaultDatabaseError),
     #[error(transparent)]
     Asset(#[from] AssetError),
@@ -76,8 +74,6 @@ pub enum InstanceError {
     UnknownBundlerUrl(String),
     #[error("the last bundler URL cannot be removed; add another first")]
     LastBundlerUrl,
-    #[error("the indexer needs a URL before it can be turned on")]
-    IndexerUrlRequired,
     #[error("RPC config `{name}` cannot be used for {network_id}")]
     UnusableRpcConfig {
         name: String,
@@ -119,7 +115,7 @@ impl Instance {
     /// Opens the instance for `network_id`, and creates one on first use.
     ///
     /// Records the network on first use. Mainnet and Sepolia also start with an active public
-    /// RPC config, the public bundler, and the Saga indexer.
+    /// RPC config, and the public bundler.
     pub async fn open_or_create(
         data_dir: &DataDir,
         network_id: NetworkId,
@@ -139,7 +135,6 @@ impl Instance {
         if !exists {
             instance.install_default_rpc_config().await?;
             instance.install_default_bundler_config().await?;
-            instance.install_default_indexer_config().await?;
         }
         Ok(instance)
     }

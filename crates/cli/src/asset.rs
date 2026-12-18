@@ -18,7 +18,7 @@ pub enum Command {
     List(ListArgs),
     /// Tracks an ERC-20, or tracks a network default again after `remove`.
     Add(AssetArgs),
-    /// Stops tracking an ERC-20, which hides its public balance and its Tornado notes.
+    /// Stops tracking an ERC-20, which hides its public balance.
     Remove(AssetArgs),
 }
 
