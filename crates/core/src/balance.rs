@@ -4,14 +4,13 @@ use futures::future::{join_all, try_join_all};
 
 use crate::{
     asset::AssetId,
-    vault::{Balance, Vault, VaultError, VaultId, Visibility},
+    vault::{Balance, Vault, VaultError, Visibility},
 };
 
 /// One vault's balance of each asset, in the order of the assets passed to [`read`].
 #[derive(Debug)]
 pub struct VaultBalances {
     pub tag: &'static str,
-    pub vault: VaultId,
     pub visibility: Visibility,
     pub balances: Result<Vec<Balance>, VaultError>,
 }
@@ -38,7 +37,6 @@ pub async fn read(vaults: &[Box<dyn Vault>], assets: &[AssetId]) -> Vec<VaultBal
     join_all(vaults.iter().map(|vault| async move {
         VaultBalances {
             tag: vault.tag(),
-            vault: vault.id(),
             visibility: vault.visibility(),
             balances: try_join_all(assets.iter().map(|asset| vault.balance(asset))).await,
         }
@@ -90,10 +88,6 @@ mod tests {
             "fixed"
         }
 
-        fn id(&self) -> VaultId {
-            VaultId::Address(Address::ZERO)
-        }
-
         fn visibility(&self) -> Visibility {
             Visibility::Public
         }
@@ -112,16 +106,12 @@ mod tests {
             "failing"
         }
 
-        fn id(&self) -> VaultId {
-            VaultId::Address(Address::ZERO)
-        }
-
         fn visibility(&self) -> Visibility {
             Visibility::Public
         }
 
         async fn balance(&self, _asset: &AssetId) -> Result<Balance, VaultError> {
-            Err(VaultError::UnsupportedVaultId(self.id()))
+            Err(VaultError::Other("unreadable".into()))
         }
     }
 
@@ -140,7 +130,6 @@ mod tests {
     ) -> VaultBalances {
         VaultBalances {
             tag: "fixed",
-            vault: VaultId::Address(Address::ZERO),
             visibility,
             balances,
         }
@@ -216,9 +205,7 @@ mod tests {
         let vaults = [
             read_vault(
                 Visibility::Public,
-                Err(VaultError::UnsupportedVaultId(VaultId::Address(
-                    Address::ZERO,
-                ))),
+                Err(VaultError::Other("unreadable".into())),
             ),
             read_vault(Visibility::Public, Ok(vec![spendable(1)])),
         ];

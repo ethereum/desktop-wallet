@@ -49,10 +49,6 @@ impl Vault for AddressVault {
         ADDRESS_VAULT_TAG
     }
 
-    fn id(&self) -> VaultId {
-        VaultId::Address(self.address)
-    }
-
     fn visibility(&self) -> Visibility {
         Visibility::Public
     }

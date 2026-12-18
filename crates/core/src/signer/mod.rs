@@ -3,7 +3,6 @@ use alloy_dyn_abi::TypedData;
 use alloy_eips::eip7702::Authorization;
 use alloy_network::TxSigner;
 use alloy_primitives::{Address, Signature};
-use serde::{Deserialize, Serialize};
 
 pub mod ledger;
 pub mod simple;
@@ -12,8 +11,6 @@ pub mod simple;
 #[async_trait::async_trait]
 pub trait Signer: Send + Sync {
     fn tag(&self) -> &'static str;
-
-    fn id(&self) -> SignerId;
 
     fn address(&self) -> Address;
 
@@ -44,11 +41,6 @@ pub trait Signer: Send + Sync {
     ) -> Result<Signature, SignerError>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SignerId {
-    Address(Address),
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum SignerError {
     #[error("declined on the signer")]
@@ -70,13 +62,5 @@ impl TxSigner<Signature> for dyn Signer {
         self.sign_transaction(tx)
             .await
             .map_err(alloy_signer::Error::other)
-    }
-}
-
-impl std::fmt::Display for SignerId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SignerId::Address(addr) => write!(f, "addr:{addr:}"),
-        }
     }
 }

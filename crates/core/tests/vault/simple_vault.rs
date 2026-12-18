@@ -12,7 +12,7 @@ use edw_core::{
     executor::{Executor, simple::SimpleExecutor},
     network::{NetworkEndpoint, SimpleNetworkEndpoint},
     signer::{Signer, simple::SimpleSigner},
-    vault::{Vault, VaultId, simple::SimpleVault},
+    vault::{Vault, simple::SimpleVault},
 };
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -63,7 +63,7 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
         endpoint.clone(),
     )
     .await?;
-    info!("Created SimpleExecutor with ID {:?}", executor.id());
+    info!("Created SimpleExecutor");
     let vault_signer: Arc<dyn Signer> =
         Arc::new(SimpleSigner::from_key(vault_signer.credential().clone()));
     let auth = SimpleVault::authorize_implementation(
@@ -82,7 +82,7 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
     let vault =
         SimpleVault::new_with_implementation(vault_signer, implementation_addr, endpoint.clone())
             .await?;
-    info!("Created SimpleVault with ID {:?}", vault.id());
+    info!("Created SimpleVault");
     info!("Depositing into the vault...");
     let deposit_asset = AssetId::Native;
     let deposit_amount = U256::from(10000);
@@ -103,11 +103,7 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
     let target_balance_before = provider.get_balance(withdraw_target).await?;
 
     let withdraw_calls = vault
-        .withdraw(
-            &VaultId::Address(withdraw_target),
-            &deposit_asset,
-            withdraw_amount,
-        )
+        .withdraw(withdraw_target, &deposit_asset, withdraw_amount)
         .await?;
 
     let withdraw_call = executor.execute(&withdraw_calls).await?;

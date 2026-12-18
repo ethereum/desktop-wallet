@@ -2,7 +2,7 @@ pub use crate::{
     asset::AssetId,
     call::Call,
     database::{Database, DatabaseError},
-    executor::{Executor, ExecutorError, ExecutorId},
+    executor::{Executor, ExecutorError},
     network::{NetworkEndpoint, SimpleNetworkEndpoint},
-    vault::{Vault, VaultError, VaultId},
+    vault::{Vault, VaultError},
 };
