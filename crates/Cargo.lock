@@ -2664,6 +2664,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "edw-signer-alloy"
+version = "0.0.1"
+dependencies = [
+ "alloy-dyn-abi",
+ "alloy-primitives",
+ "alloy-signer",
+ "async-trait",
+ "edw-signer",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "edw-vault"
 version = "0.0.1"
 dependencies = [
