@@ -1,0 +1,20 @@
+[package]
+name = "edw-vault"
+version = "0.0.1"
+edition = "2024"
+
+[features]
+default = ["serde"]
+serde = ["dep:serde"]
+
+[dependencies]
+alloy-consensus.workspace = true
+alloy-dyn-abi = { workspace = true, features = ["eip712"] }
+alloy-eips.workspace = true
+alloy-primitives.workspace = true
+async-trait.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,10 +1,13 @@
 [workspace]
-members = ["bin", "core", "cli"]
+members = ["bin", "core", "cli", "executor", "signer", "signer-alloy", "vault"]
 resolver = "2"
 
 [workspace.dependencies]
 edw-core = { path = "core" }
 edw-cli = { path = "cli" }
+edw-executor = {path = "executor/"}
+edw-signer = {path = "signer/"}
+edw-vault = {path = "vault/"}
 
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"
