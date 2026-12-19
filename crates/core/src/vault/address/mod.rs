@@ -6,10 +6,7 @@ use crate::{
     asset::{self, AssetError},
     network::endpoint::NetworkEndpointError,
     prelude::*,
-    vault::{
-        Balance, Visibility,
-        address::db::{AddressVaultDatabaseError, AddressVaultDb},
-    },
+    vault::{Balance, Visibility},
 };
 
 pub mod db;
@@ -26,27 +23,14 @@ pub struct AddressVault {
 pub enum AddressVaultError {
     #[error(transparent)]
     Asset(#[from] AssetError),
-    #[error("database error: {0}")]
-    Database(#[from] AddressVaultDatabaseError),
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
 }
 
-inventory::submit! {
-    Factory::new(ADDRESS_VAULT_TAG, |ctx: BuildContext| {
-        Box::pin(async move {
-            AddressVault::from_context(ctx).await.map_err(|e| FactoryError::Other(Box::new(e)))
-        })
-    })
-}
-
 impl AddressVault {
-    async fn from_context(ctx: BuildContext) -> Result<Box<dyn Vault>, AddressVaultError> {
-        let derived = ctx.db.get_derived_address().await?;
-        Ok(Box::new(Self {
-            address: derived.address,
-            provider: ctx.provider,
-        }))
+    #[must_use]
+    pub fn new(address: Address, provider: Arc<dyn NetworkEndpoint>) -> Self {
+        Self { address, provider }
     }
 
     async fn amount(&self, asset: &AssetId) -> Result<U256, AddressVaultError> {

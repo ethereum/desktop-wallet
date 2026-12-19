@@ -10,7 +10,6 @@ use alloy_signer_local::PrivateKeySigner;
 
 use crate::{
     database::Database,
-    factory::{BuildContext, Factory, FactoryError},
     signer::{
         Signer, SignerError, SignerId,
         simple::db::{SimpleSignerDatabaseError, SimpleSignerDb},
@@ -21,17 +20,9 @@ pub mod db;
 
 pub const SIMPLE_SIGNER_TAG: &str = "simple-signer";
 
-/// A [`Signer`] backed by a local private key, persisted through the [`Database`] the build
-/// context supplies.
+/// A [`Signer`] backed by a local private key, persisted through a [`Database`].
 pub struct SimpleSigner {
     signer: PrivateKeySigner,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("persisted signer {persisted} does not match {given}")]
-struct SignerMismatch {
-    persisted: String,
-    given: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -44,17 +35,8 @@ pub enum SimpleSignerError {
     TypedData(#[from] alloy_dyn_abi::Error),
 }
 
-inventory::submit! {
-    Factory::new(SIMPLE_SIGNER_TAG, |ctx: BuildContext| {
-        Box::pin(async move {
-            SimpleSigner::from_context(ctx).await.map_err(|e| FactoryError::Other(Box::new(e)))
-        })
-    })
-}
-
 impl SimpleSigner {
-    /// Creates a signer from `signing_key`, persisting it through `db` so the signer can be
-    /// rebuilt later by [`SimpleSigner::from_context`].
+    /// Creates a signer from `signing_key`, persisting it through `db`.
     ///
     /// # Errors
     /// Returns an error if the key cannot be written to the database.
@@ -66,23 +48,12 @@ impl SimpleSigner {
         Ok(Self::from_key(signing_key))
     }
 
-    /// Creates a signer over `signing_key` without writing it anywhere, so it cannot be
-    /// rebuilt by [`SimpleSigner::from_context`]. Use [`SimpleSigner::new`] for anything an
-    /// executor or vault will outlive.
+    /// Creates a signer over `signing_key` without writing it anywhere.
     #[must_use]
     pub fn from_key(signing_key: SigningKey) -> Self {
         Self {
             signer: PrivateKeySigner::from_signing_key(signing_key),
         }
-    }
-
-    /// Rebuilds a signer whose key is already in the context's database.
-    ///
-    /// # Errors
-    /// Returns an error if no key is stored, or if the stored bytes are not a valid key.
-    pub async fn from_context(ctx: BuildContext) -> Result<Box<dyn Signer>, SimpleSignerError> {
-        let signing_key = ctx.db.get_signing_key().await?;
-        Ok(Box::new(Self::from_key(signing_key)))
     }
 
     #[must_use]
@@ -147,90 +118,5 @@ impl Signer for SimpleSigner {
 impl From<SimpleSignerError> for SignerError {
     fn from(err: SimpleSignerError) -> Self {
         SignerError::Other(Box::new(err))
-    }
-}
-
-impl dyn Signer {
-    /// Rebuilds this signer from `ctx.db` through the factory, and records its tag once that
-    /// has succeeded, so a signer that cannot be recovered leaves no tag behind for a later
-    /// [`Factory::build`] to trip over.
-    ///
-    /// Callers that submit on-chain authorization must do this first: otherwise a
-    /// [`SimpleSigner::from_key`] (or any signer that has not stored what it needs)
-    /// can land a 7702 delegation that cannot be recovered after restart.
-    pub async fn persist_and_rebuild(&self, ctx: BuildContext) -> Result<(), FactoryError> {
-        let rebuilt = Factory::<dyn Signer>::build(self.tag(), ctx.clone()).await?;
-        if rebuilt.id() != self.id() {
-            return Err(FactoryError::Other(Box::new(SignerMismatch {
-                persisted: rebuilt.id().to_string(),
-                given: self.id().to_string(),
-            })));
-        }
-        ctx.db
-            .put_signer_tag(self.tag())
-            .await
-            .map_err(|e| FactoryError::Other(Box::new(e)))?;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloy_transport::mock::Asserter;
-
-    use super::*;
-    use crate::{database::memory::MemoryDatabase, test_support::mocked_provider};
-
-    /// Building a [`SimpleSigner`] needs no chain.
-    fn provider() -> Arc<dyn crate::network::NetworkEndpoint> {
-        mocked_provider(&Asserter::new())
-    }
-
-    #[tokio::test]
-    async fn persist_and_rebuild_round_trips_through_the_stored_tag() {
-        let db: Arc<dyn Database> = Arc::new(MemoryDatabase::new());
-        let original = SimpleSigner::new(PrivateKeySigner::random().credential().clone(), &db)
-            .await
-            .expect("build signer");
-
-        (&original as &dyn Signer)
-            .persist_and_rebuild(BuildContext::new(provider(), db.clone()))
-            .await
-            .expect("persist");
-
-        let tag = db.get_signer_tag().await.expect("load tag");
-        let rebuilt = Factory::<dyn Signer>::build(&tag, BuildContext::new(provider(), db))
-            .await
-            .expect("rebuild from stored tag");
-        assert_eq!(rebuilt.id(), original.id());
-    }
-
-    #[tokio::test]
-    async fn persist_and_rebuild_rejects_an_ephemeral_signer_without_writing_a_tag() {
-        let db: Arc<dyn Database> = Arc::new(MemoryDatabase::new());
-        let signer = SimpleSigner::from_key(PrivateKeySigner::random().credential().clone());
-
-        (&signer as &dyn Signer)
-            .persist_and_rebuild(BuildContext::new(provider(), db.clone()))
-            .await
-            .expect_err("from_key has nothing in the database");
-
-        db.get_signer_tag()
-            .await
-            .expect_err("a tag naming a signer that cannot be rebuilt must not be stored");
-    }
-
-    #[tokio::test]
-    async fn persist_and_rebuild_rejects_a_signer_that_is_not_the_one_in_the_database() {
-        let db: Arc<dyn Database> = Arc::new(MemoryDatabase::new());
-        SimpleSigner::new(PrivateKeySigner::random().credential().clone(), &db)
-            .await
-            .expect("build signer");
-        let other = SimpleSigner::from_key(PrivateKeySigner::random().credential().clone());
-
-        (&other as &dyn Signer)
-            .persist_and_rebuild(BuildContext::new(provider(), db))
-            .await
-            .expect_err("the stored key rebuilds to a different address");
     }
 }

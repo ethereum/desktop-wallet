@@ -9,7 +9,6 @@ use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::sol;
 use edw_core::{
     asset::AssetId,
-    database::{Database, memory::MemoryDatabase},
     executor::{Executor, simple::SimpleExecutor},
     network::{NetworkEndpoint, SimpleNetworkEndpoint},
     signer::{Signer, simple::SimpleSigner},
@@ -56,18 +55,17 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
         "Deployed SimpleDelegate contract at: {:?}",
         implementation_addr
     );
-    let executor_db: Arc<dyn Database> = Arc::new(MemoryDatabase::default());
     let executor_signer: Arc<dyn Signer> =
-        Arc::new(SimpleSigner::new(executor_signer.credential().clone(), &executor_db).await?);
+        Arc::new(SimpleSigner::from_key(executor_signer.credential().clone()));
     let executor = SimpleExecutor::new_with_implementation(
         executor_signer,
         implementation_addr,
         endpoint.clone(),
-        executor_db,
     )
     .await?;
     info!("Created SimpleExecutor with ID {:?}", executor.id());
-    let (vault_signer, vault_db) = signer_with_db(&vault_signer).await?;
+    let vault_signer: Arc<dyn Signer> =
+        Arc::new(SimpleSigner::from_key(vault_signer.credential().clone()));
     let auth = SimpleVault::authorize_implementation(
         vault_signer.as_ref(),
         implementation_addr,
@@ -81,13 +79,9 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
     provider.send_transaction(tx).await?.get_receipt().await?;
     info!("Authorized SimpleVault");
 
-    let vault = SimpleVault::new_with_implementation(
-        vault_signer,
-        implementation_addr,
-        endpoint.clone(),
-        vault_db,
-    )
-    .await?;
+    let vault =
+        SimpleVault::new_with_implementation(vault_signer, implementation_addr, endpoint.clone())
+            .await?;
     info!("Created SimpleVault with ID {:?}", vault.id());
     info!("Depositing into the vault...");
     let deposit_asset = AssetId::Native;
@@ -134,13 +128,4 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     Ok(())
-}
-
-/// A signer paired with the database it persists to, as the executor and vault expect.
-async fn signer_with_db(
-    key: &PrivateKeySigner,
-) -> Result<(Arc<dyn Signer>, Arc<dyn Database>), Box<dyn std::error::Error>> {
-    let db: Arc<dyn Database> = Arc::new(MemoryDatabase::default());
-    let signer: Arc<dyn Signer> = Arc::new(SimpleSigner::new(key.credential().clone(), &db).await?);
-    Ok((signer, db))
 }

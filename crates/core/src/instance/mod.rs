@@ -66,6 +66,8 @@ pub enum InstanceError {
     DuplicateRpcConfig(String),
     #[error("no RPC config `{0}`")]
     UnknownRpcConfig(String),
+    #[error("unknown vault tag `{0}`")]
+    UnknownVaultTag(String),
     #[error("no RPC config; add one with `edw network rpc add <name> --url <url>`")]
     NoRpcConfigs,
     #[error("bundler URL `{0}` is already configured")]

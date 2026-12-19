@@ -6,14 +6,13 @@ use futures::future::join_all;
 use super::{Instance, InstanceError};
 use crate::{
     database::{Database, scoped::ScopedDatabase},
-    factory::{BuildContext, Factory, FactoryError},
     mnemonic::scan::EoaScan,
     network::NetworkEndpoint,
     profile::ProfileRecord,
     vault::{
         Vault,
         address::{
-            ADDRESS_VAULT_TAG,
+            ADDRESS_VAULT_TAG, AddressVault,
             db::{AddressVaultDb, DerivedAddress},
         },
         db::{VaultDb, VaultRecord},
@@ -119,14 +118,33 @@ impl Instance {
         profile: &ProfileRecord,
         records: &[VaultRecord],
         endpoint: &Arc<dyn NetworkEndpoint>,
-    ) -> Vec<Result<Box<dyn Vault>, FactoryError>> {
-        join_all(records.iter().map(|record| {
-            Factory::<dyn Vault>::build(
-                &record.tag,
-                BuildContext::new(endpoint.clone(), self.vault_db(profile, record)),
-            )
-        }))
+    ) -> Vec<Result<Box<dyn Vault>, InstanceError>> {
+        join_all(
+            records
+                .iter()
+                .map(|record| self.build_vault(profile, record, endpoint)),
+        )
         .await
+    }
+
+    /// Constructs the vault `record` names. Every kind of vault the wallet supports is listed here.
+    async fn build_vault(
+        &self,
+        profile: &ProfileRecord,
+        record: &VaultRecord,
+        endpoint: &Arc<dyn NetworkEndpoint>,
+    ) -> Result<Box<dyn Vault>, InstanceError> {
+        let db = self.vault_db(profile, record);
+        match record.tag.as_str() {
+            ADDRESS_VAULT_TAG => {
+                let derived = db.get_derived_address().await?;
+                Ok(Box::new(AddressVault::new(
+                    derived.address,
+                    endpoint.clone(),
+                )))
+            }
+            tag => Err(InstanceError::UnknownVaultTag(tag.to_string())),
+        }
     }
 
     async fn add_address_vaults(
@@ -174,56 +192,14 @@ impl Instance {
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::{Address, U256};
+    use alloy_primitives::Address;
     use alloy_transport::mock::Asserter;
     use zeroize::Zeroizing;
 
     use super::*;
-    use crate::{
-        asset::AssetId,
-        network::NetworkId,
-        test_support::mocked_provider,
-        vault::{Balance, VaultError, VaultId, Visibility},
-    };
+    use crate::{network::NetworkId, test_support::mocked_provider, vault::VaultId};
 
-    const STORED_TAG: &str = "test-stored";
     const FIXTURE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-
-    /// Holds the amount its factory read from the vault's database.
-    struct StoredVault(U256);
-
-    inventory::submit! {
-        Factory::<dyn Vault>::new(STORED_TAG, |ctx: BuildContext| {
-            Box::pin(async move {
-                let bytes = ctx
-                    .db
-                    .get(b"amount")
-                    .await
-                    .map_err(|e| FactoryError::Other(Box::new(e)))?
-                    .unwrap_or_default();
-                Ok(Box::new(StoredVault(U256::from_be_slice(&bytes))) as Box<dyn Vault>)
-            })
-        })
-    }
-
-    #[async_trait::async_trait]
-    impl Vault for StoredVault {
-        fn tag(&self) -> &'static str {
-            STORED_TAG
-        }
-
-        fn id(&self) -> VaultId {
-            VaultId::Address(Address::ZERO)
-        }
-
-        fn visibility(&self) -> Visibility {
-            Visibility::Public
-        }
-
-        async fn balance(&self, _asset: &AssetId) -> Result<Balance, VaultError> {
-            Ok(Balance::spendable(self.0))
-        }
-    }
 
     fn instance() -> Instance {
         Instance::in_memory(NetworkId(1337))
@@ -257,9 +233,14 @@ mod tests {
         derived
     }
 
-    async fn new_stored(instance: &Instance, profile: &ProfileRecord, amount: u8) -> VaultRecord {
-        let (record, db) = instance.new_vault(profile, STORED_TAG);
-        db.put(b"amount", &[amount]).await.unwrap();
+    async fn new_address(instance: &Instance, profile: &ProfileRecord, byte: u8) -> VaultRecord {
+        let (record, db) = instance.new_vault(profile, ADDRESS_VAULT_TAG);
+        db.put_derived_address(&DerivedAddress {
+            address: Address::repeat_byte(byte),
+            index: byte.into(),
+        })
+        .await
+        .unwrap();
         record
     }
 
@@ -284,7 +265,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_vault_is_not_listed_until_added() {
         let instance = instance();
-        let _ = instance.new_vault(&profile(0), STORED_TAG);
+        let _ = instance.new_vault(&profile(0), ADDRESS_VAULT_TAG);
         assert!(
             instance
                 .vault_records(&profile(0))
@@ -314,25 +295,23 @@ mod tests {
     async fn each_vault_is_built_from_its_own_database() {
         let instance = instance();
         let records = [
-            new_stored(&instance, &profile(0), 1).await,
-            new_stored(&instance, &profile(0), 2).await,
+            new_address(&instance, &profile(0), 1).await,
+            new_address(&instance, &profile(0), 2).await,
         ];
         let endpoint = mocked_provider(&Asserter::new());
-        let mut balances = Vec::new();
-        for vault in instance
+        let ids: Vec<_> = instance
             .build_vaults(&profile(0), &records, &endpoint)
             .await
-        {
-            balances.push(
-                vault
-                    .unwrap()
-                    .balance(&AssetId::Native)
-                    .await
-                    .unwrap()
-                    .spendable,
-            );
-        }
-        assert_eq!(balances, [U256::from(1), U256::from(2)]);
+            .into_iter()
+            .map(|vault| vault.unwrap().id())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                VaultId::Address(Address::repeat_byte(1)),
+                VaultId::Address(Address::repeat_byte(2)),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -340,7 +319,7 @@ mod tests {
         let instance = instance();
         let records = [
             VaultRecord::new("no-such-vault"),
-            new_stored(&instance, &profile(0), 1).await,
+            new_address(&instance, &profile(0), 1).await,
         ];
         let endpoint = mocked_provider(&Asserter::new());
         let built = instance
@@ -430,8 +409,10 @@ mod tests {
     #[tokio::test]
     async fn vaults_of_other_kinds_are_not_read_as_addresses() {
         let instance = instance();
-        let other = new_stored(&instance, &profile(0), 1).await;
-        instance.add_vault(&profile(0), other).await.unwrap();
+        instance
+            .add_vault(&profile(0), VaultRecord::new("other"))
+            .await
+            .unwrap();
         let addresses = vec![(0, Address::repeat_byte(0xa0))];
 
         let missing = instance
