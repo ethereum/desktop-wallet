@@ -345,10 +345,7 @@ mod tests {
     use alloy_transport::mock::Asserter;
 
     use super::*;
-    use crate::{
-        signer::{SignerId, simple::SimpleSigner},
-        test_support::mocked_provider,
-    };
+    use crate::{signer::simple::SimpleSigner, test_support::mocked_provider};
 
     struct DecliningSigner;
 
@@ -356,10 +353,6 @@ mod tests {
     impl Signer for DecliningSigner {
         fn tag(&self) -> &'static str {
             "declining"
-        }
-
-        fn id(&self) -> SignerId {
-            SignerId::Address(self.address())
         }
 
         fn address(&self) -> Address {

@@ -1,5 +1,5 @@
-use alloy_primitives::{Address, U256};
-use serde::{Deserialize, Serialize};
+use alloy_primitives::U256;
+use serde::Serialize;
 
 use crate::asset::AssetId;
 
@@ -11,7 +11,6 @@ pub mod simple;
 #[async_trait::async_trait]
 pub trait Vault: Send + Sync {
     fn tag(&self) -> &'static str;
-    fn id(&self) -> VaultId;
 
     /// Whether the vault's holdings count toward the public or the private total.
     fn visibility(&self) -> Visibility;
@@ -38,17 +37,9 @@ pub struct Balance {
     pub pending: U256,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VaultId {
-    Address(Address),
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub enum VaultError {
-    #[error("unsupported vault id: {0:?}")]
-    UnsupportedVaultId(VaultId),
     #[error(transparent)]
     Other(Box<dyn std::error::Error + Send + Sync>),
 }
@@ -76,14 +67,6 @@ impl std::fmt::Display for Visibility {
         match self {
             Visibility::Public => write!(f, "public"),
             Visibility::Private => write!(f, "private"),
-        }
-    }
-}
-
-impl std::fmt::Display for VaultId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            VaultId::Address(addr) => write!(f, "addr:{addr:}"),
         }
     }
 }

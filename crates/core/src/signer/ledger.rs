@@ -26,7 +26,7 @@ use crate::{
         scan::{EoaScan, scan_with},
     },
     network::NetworkEndpoint,
-    signer::{Signer, SignerError, SignerId},
+    signer::{Signer, SignerError},
 };
 
 pub const LEDGER_SIGNER_TAG: &str = "ledger-signer";
@@ -164,10 +164,6 @@ impl LedgerDevice {
 impl Signer for LedgerAccount {
     fn tag(&self) -> &'static str {
         LEDGER_SIGNER_TAG
-    }
-
-    fn id(&self) -> SignerId {
-        SignerId::Address(self.address())
     }
 
     fn address(&self) -> Address {

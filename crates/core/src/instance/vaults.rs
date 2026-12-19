@@ -197,7 +197,7 @@ mod tests {
     use zeroize::Zeroizing;
 
     use super::*;
-    use crate::{network::NetworkId, test_support::mocked_provider, vault::VaultId};
+    use crate::{network::NetworkId, test_support::mocked_provider};
 
     const FIXTURE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -292,29 +292,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_vault_is_built_from_its_own_database() {
-        let instance = instance();
-        let records = [
-            new_address(&instance, &profile(0), 1).await,
-            new_address(&instance, &profile(0), 2).await,
-        ];
-        let endpoint = mocked_provider(&Asserter::new());
-        let ids: Vec<_> = instance
-            .build_vaults(&profile(0), &records, &endpoint)
-            .await
-            .into_iter()
-            .map(|vault| vault.unwrap().id())
-            .collect();
-        assert_eq!(
-            ids,
-            [
-                VaultId::Address(Address::repeat_byte(1)),
-                VaultId::Address(Address::repeat_byte(2)),
-            ]
-        );
-    }
-
-    #[tokio::test]
     async fn an_unknown_tag_fails_only_its_own_vault() {
         let instance = instance();
         let records = [
@@ -327,24 +304,6 @@ mod tests {
             .await;
         assert!(built[0].is_err());
         assert!(built[1].is_ok());
-    }
-
-    #[tokio::test]
-    async fn an_address_vault_builds_for_its_address() {
-        let instance = instance();
-        let address = Address::repeat_byte(0xaa);
-        let (record, db) = instance.new_vault(&profile(0), ADDRESS_VAULT_TAG);
-        db.put_derived_address(&DerivedAddress { address, index: 3 })
-            .await
-            .unwrap();
-        instance.add_vault(&profile(0), record).await.unwrap();
-
-        let records = instance.vault_records(&profile(0)).await.unwrap();
-        let endpoint = mocked_provider(&Asserter::new());
-        let built = instance
-            .build_vaults(&profile(0), &records, &endpoint)
-            .await;
-        assert_eq!(built[0].as_ref().unwrap().id(), VaultId::Address(address));
     }
 
     #[tokio::test]

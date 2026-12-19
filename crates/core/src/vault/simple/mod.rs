@@ -101,10 +101,6 @@ impl Vault for SimpleVault {
         SIMPLE_VAULT_TAG
     }
 
-    fn id(&self) -> VaultId {
-        VaultId::Address(self.address())
-    }
-
     fn visibility(&self) -> Visibility {
         Visibility::Public
     }
@@ -134,18 +130,13 @@ impl SimpleVault {
 
     pub async fn withdraw(
         &self,
-        to: &VaultId,
+        to: Address,
         asset: &AssetId,
         amount: U256,
     ) -> Result<Vec<Call>, VaultError> {
-        #[allow(irrefutable_let_patterns)]
-        let VaultId::Address(address) = to else {
-            return Err(VaultError::UnsupportedVaultId(to.clone()));
-        };
-
         let calls = match asset {
-            AssetId::Native => self.withdraw_native(*address, amount).await?,
-            AssetId::Erc20(token) => self.withdraw_erc20(*address, *token, amount).await?,
+            AssetId::Native => self.withdraw_native(to, amount).await?,
+            AssetId::Erc20(token) => self.withdraw_erc20(to, *token, amount).await?,
         };
         Ok(calls)
     }

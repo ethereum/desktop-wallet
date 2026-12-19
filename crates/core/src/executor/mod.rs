@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use alloy_primitives::{Address, B256};
-use serde::{Deserialize, Serialize};
 
 use crate::call::Call;
 
@@ -14,7 +13,6 @@ const RECEIPT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 #[async_trait::async_trait]
 pub trait Executor: Send + Sync {
     fn tag(&self) -> &'static str;
-    fn id(&self) -> ExecutorId;
     fn address(&self) -> Address;
 
     /// Sends a list of [`Call`]s for execution. Returns a [`CallId`] that can
@@ -54,11 +52,6 @@ pub trait Executor: Send + Sync {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ExecutorId {
-    Address(Address),
-}
-
 /// A unique identifier for a [`Call`] that has been sent for execution.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CallId(pub B256);
@@ -76,12 +69,4 @@ pub enum ExecutorError {
     NotExecuted { id: CallId, timeout: Duration },
     #[error(transparent)]
     Other(Box<dyn std::error::Error + Send + Sync>),
-}
-
-impl std::fmt::Display for ExecutorId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ExecutorId::Address(addr) => write!(f, "addr:{addr:}"),
-        }
-    }
 }

@@ -59,7 +59,7 @@ async fn test_simple_executor() -> Result<(), Box<dyn std::error::Error>> {
         endpoint.clone(),
     )
     .await?;
-    info!("Created SimpleExecutor with ID {:?}", executor.id());
+    info!("Created SimpleExecutor");
     info!("Sending calls through SimpleExecutor...");
     let nonce_before_call = provider.get_transaction_count(executor.address()).await?;
 

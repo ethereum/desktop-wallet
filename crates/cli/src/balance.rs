@@ -85,8 +85,6 @@ struct UnbuiltVault {
 struct VaultRow {
     tag: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    vault: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     visibility: Option<Visibility>,
     status: VaultStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,7 +165,7 @@ impl BalanceArgs {
         let read = balance::read(&vaults, &ids).await;
         for vault in &read {
             if let Err(error) = &vault.balances {
-                eprintln!("Could not read {} {}: {error}", vault.tag, vault.vault);
+                eprintln!("Could not read {}: {error}", vault.tag);
             }
         }
 
@@ -232,8 +230,8 @@ impl fmt::Display for BalanceReport {
             }
             for vault in vaults {
                 write!(f, "\n\n{}", vault.tag)?;
-                if let (Some(id), Some(visibility)) = (&vault.vault, &vault.visibility) {
-                    write!(f, " {id} ({visibility})")?;
+                if let Some(visibility) = &vault.visibility {
+                    write!(f, " ({visibility})")?;
                 }
                 if let Some(error) = &vault.error {
                     write!(f, "\n  unavailable: {error}")?;
@@ -292,7 +290,6 @@ fn vault_rows(
             };
             Ok(VaultRow {
                 tag: vault.tag.to_string(),
-                vault: Some(vault.vault.to_string()),
                 visibility: Some(vault.visibility),
                 status,
                 error,
@@ -302,7 +299,6 @@ fn vault_rows(
         .collect::<anyhow::Result<Vec<_>>>()?;
     rows.extend(unbuilt.iter().map(|vault| VaultRow {
         tag: vault.record.tag.clone(),
-        vault: None,
         visibility: None,
         status: VaultStatus::Unavailable,
         error: Some(vault.error.to_string()),
@@ -350,8 +346,7 @@ fn write_table(
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::Address;
-    use edw_core::vault::{VaultError, VaultId};
+    use edw_core::vault::VaultError;
 
     use super::*;
 
@@ -376,11 +371,8 @@ mod tests {
     fn a_vault_that_failed_to_read_is_unavailable_with_its_error() {
         let read = [VaultBalances {
             tag: "simple-vault",
-            vault: VaultId::Address(Address::ZERO),
             visibility: Visibility::Public,
-            balances: Err(VaultError::UnsupportedVaultId(VaultId::Address(
-                Address::ZERO,
-            ))),
+            balances: Err(VaultError::Other("unreadable".into())),
         }];
         let rows = vault_rows(&[Asset::native("eth".to_string())], &read, &[]).unwrap();
         assert!(matches!(rows[0].status, VaultStatus::Unavailable));
@@ -388,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vault_that_failed_to_build_is_unavailable_without_an_id() {
+    fn a_vault_that_failed_to_build_is_unavailable_without_a_visibility() {
         let unbuilt = [UnbuiltVault {
             record: VaultRecord::new("no-such-vault"),
             error: InstanceError::UnknownVaultTag("no-such-vault".to_string()),
@@ -396,7 +388,7 @@ mod tests {
         let rows = vault_rows(&[Asset::native("eth".to_string())], &[], &unbuilt).unwrap();
         assert!(matches!(rows[0].status, VaultStatus::Unavailable));
         assert_eq!(
-            (rows[0].tag.as_str(), &rows[0].vault),
+            (rows[0].tag.as_str(), &rows[0].visibility),
             ("no-such-vault", &None)
         );
     }

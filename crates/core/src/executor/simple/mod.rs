@@ -11,7 +11,7 @@ use tracing::info;
 use crate::{
     call::Call,
     delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError},
-    executor::{CallId, CallReceipt, Executor, ExecutorError, ExecutorId},
+    executor::{CallId, CallReceipt, Executor, ExecutorError},
     network::endpoint::NetworkEndpointError,
     prelude::*,
     signer::{
@@ -158,10 +158,6 @@ impl SimpleExecutor {
 impl Executor for SimpleExecutor {
     fn tag(&self) -> &'static str {
         SIMPLE_EXECUTOR_TAG
-    }
-
-    fn id(&self) -> ExecutorId {
-        ExecutorId::Address(self.address())
     }
 
     fn address(&self) -> Address {

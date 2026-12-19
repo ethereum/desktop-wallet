@@ -11,7 +11,7 @@ use alloy_signer_local::PrivateKeySigner;
 use crate::{
     database::Database,
     signer::{
-        Signer, SignerError, SignerId,
+        Signer, SignerError,
         simple::db::{SimpleSignerDatabaseError, SimpleSignerDb},
     },
 };
@@ -66,10 +66,6 @@ impl SimpleSigner {
 impl Signer for SimpleSigner {
     fn tag(&self) -> &'static str {
         SIMPLE_SIGNER_TAG
-    }
-
-    fn id(&self) -> SignerId {
-        SignerId::Address(self.address())
     }
 
     fn address(&self) -> Address {
