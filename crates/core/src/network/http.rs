@@ -14,7 +14,7 @@ pub(crate) fn parse_http_url(url: &str) -> Result<Url, NetworkEndpointError> {
 /// The HTTP client every outbound wallet request should use.
 ///
 /// Clearnet today. A later Tor mode sets a SOCKS proxy on this builder, and both the
-/// JSON-RPC endpoint and the Saga CDN pick it up from here.
+/// JSON-RPC endpoint and the bundler client pick it up from here.
 pub fn outbound_http() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
 }

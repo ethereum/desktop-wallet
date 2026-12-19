@@ -79,26 +79,6 @@ impl Input {
         Ok(answer)
     }
 
-    /// As [`Self::ask`], where an empty answer is `default` and is recorded as it.
-    pub fn ask_or(
-        self,
-        flag: &'static str,
-        label: &str,
-        default: &str,
-    ) -> anyhow::Result<Option<String>> {
-        let answer = self.line(label)?.map(|answer| {
-            if answer.is_empty() {
-                default.to_string()
-            } else {
-                answer
-            }
-        });
-        if let Some(answer) = &answer {
-            self.record(flag_words(flag, answer.clone()), true);
-        }
-        Ok(answer)
-    }
-
     /// Whether `question` was answered yes. Never recorded, so a replayed command asks again.
     pub fn confirm(self, question: &str) -> anyhow::Result<bool> {
         let answer = self.line(question)?.unwrap_or_default();

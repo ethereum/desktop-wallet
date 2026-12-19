@@ -57,7 +57,7 @@ impl fmt::Display for UnlockReport {
             writeln!(f, "Encrypted store created at {dir}.")?;
             writeln!(
                 f,
-                "Mainnet and Sepolia start on an active RPC named publicnode (500ms between calls), the public Pimlico bundler, and the Saga indexer. Add another RPC with `edw network rpc add <name> --url <url>`."
+                "Mainnet and Sepolia start on an active RPC named publicnode (500ms between calls), and the public Pimlico bundler. Add another RPC with `edw network rpc add <name> --url <url>`."
             )?;
             writeln!(
                 f,

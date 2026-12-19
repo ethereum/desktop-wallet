@@ -9,7 +9,6 @@ use crate::{
     signer::{
         Signer,
         ledger::{LedgerAccountError, LedgerDevice},
-        note::NoteSigner,
     },
 };
 
@@ -47,9 +46,6 @@ pub trait SeedDevice: Send + Sync {
         profile_index: u32,
         endpoint: &dyn NetworkEndpoint,
     ) -> Result<EoaScan, ExternalSignerError>;
-
-    /// The signer of `profile_index`'s Tornado note secrets.
-    async fn note_signer(&self, profile_index: u32) -> Result<NoteSigner, ExternalSignerError>;
 }
 
 /// A keyring entry for keys held outside the wallet.

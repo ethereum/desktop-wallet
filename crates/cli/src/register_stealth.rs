@@ -2,9 +2,9 @@ use std::fmt;
 
 use clap::Args;
 use edw_core::{
+    asset::format_eth,
     broadcast::{prepare_call, submit_prepared},
     stealth::{deployment, register_keys_call},
-    vault::tornadocash::format_eth,
 };
 use serde::Serialize;
 

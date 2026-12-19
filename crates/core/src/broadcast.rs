@@ -163,20 +163,6 @@ pub async fn submit_prepared(
     })
 }
 
-/// Sends one transaction and waits until it is mined.
-///
-/// # Errors
-/// Returns an error if the endpoint rejects the transaction, it is not mined in time, or it
-/// reverts.
-pub async fn submit_call(
-    endpoint: &dyn NetworkEndpoint,
-    signer: Arc<dyn Signer>,
-    call: &Call,
-) -> Result<TxHash, BroadcastError> {
-    let prepared = prepare_call(endpoint, signer.address(), call).await?;
-    Ok(submit_prepared(endpoint, signer, prepared).await?.hash)
-}
-
 /// Runs `calls` as one [`SimpleDelegate`] batch signed by `context`.
 ///
 /// `payer` submits the transaction and pays for gas. When `context` is not yet delegated,

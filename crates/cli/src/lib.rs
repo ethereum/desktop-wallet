@@ -21,11 +21,9 @@ mod register_stealth;
 mod report;
 mod secret_file;
 mod session;
-mod shield;
 mod spend;
 mod transfer;
 mod unlock;
-mod unshield;
 
 #[derive(Parser)]
 #[command(name = "edw", about = "Ethereum Desktop Wallet CLI")]
@@ -59,11 +57,7 @@ enum Command {
     Lock,
     /// Prints an address to receive funds on: the next unused one, stored unless `--peek` is set.
     Receive(fresh::ReceiveArgs),
-    /// Deposits ETH or supported ERC-20 tokens into Tornado Cash.
-    Shield(shield::ShieldArgs),
-    /// Withdraws whole Tornado Cash notes of ETH or a supported ERC-20 to a fresh address.
-    Unshield(unshield::UnshieldArgs),
-    /// Sends ETH or a tracked ERC-20 from an account, or ETH from Tornado Cash.
+    /// Sends ETH or a tracked ERC-20 from an account.
     Transfer(transfer::TransferArgs),
     /// Publishes the profile's stealth meta address in the registry against the registrant address.
     RegisterStealth(register_stealth::RegisterStealthArgs),
@@ -108,8 +102,6 @@ impl Cli {
             Command::Unlock(args) => args.run(&self.global).await,
             Command::Lock => unlock::run_lock(&self.global).await,
             Command::Receive(args) => fresh::run(&self.global, args).await,
-            Command::Shield(args) => shield::run(&self.global, args).await,
-            Command::Unshield(args) => unshield::run(&self.global, args).await,
             Command::Transfer(args) => transfer::run(&self.global, args).await,
             Command::RegisterStealth(args) => register_stealth::run(&self.global, args).await,
         }

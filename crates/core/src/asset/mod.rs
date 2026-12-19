@@ -285,6 +285,12 @@ pub fn format_amount(amount: U256, decimals: u8) -> Result<String, UnitsError> {
         .to_string())
 }
 
+/// Formats `amount` wei as a decimal ETH string, such as `1.5`.
+#[must_use]
+pub fn format_eth(amount: U256) -> String {
+    format_amount(amount, NATIVE_DECIMALS).unwrap_or_else(|_| amount.to_string())
+}
+
 /// Parses a decimal amount such as `1.5` into base units of an asset with `decimals`.
 ///
 /// # Errors
