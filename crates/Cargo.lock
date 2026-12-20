@@ -2688,7 +2688,16 @@ dependencies = [
 name = "edw-store"
 version = "0.0.1"
 dependencies = [
+ "argon2",
+ "async-trait",
+ "chacha20poly1305",
+ "hkdf",
+ "postcard",
  "serde",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
