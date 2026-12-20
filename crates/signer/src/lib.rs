@@ -1,7 +1,8 @@
 #![doc = include_str!("../README.md")]
 
-mod ecdsa;
 pub use ecdsa::EcdsaSigner;
+
+mod ecdsa;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SignerError {
@@ -14,14 +15,17 @@ pub enum SignerError {
 }
 
 impl SignerError {
+    #[must_use]
     pub fn rejected() -> Self {
         SignerError::Rejected
     }
 
+    #[must_use]
     pub fn unsupported() -> Self {
         SignerError::Unsupported
     }
 
+    #[must_use]
     pub fn other<E: std::error::Error + Send + Sync + 'static>(err: E) -> Self {
         SignerError::Other(Box::new(err))
     }

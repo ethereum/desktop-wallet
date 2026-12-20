@@ -37,7 +37,7 @@ impl<S: Signer + Send + Sync> EcdsaSigner for AlloySigner<S> {
 
     async fn sign_typed_data(&self, data: &TypedData) -> Result<Signature, SignerError> {
         self.inner
-            .sign_dynamic_typed_data(&data)
+            .sign_dynamic_typed_data(data)
             .await
             .map_err(alloy_error_to_signer_error)
     }
