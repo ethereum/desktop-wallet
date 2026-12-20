@@ -3,7 +3,7 @@ use std::path::Path;
 use edw_store::{Backend, BackendError, BackendRead, BackendWrite, Change, Changes};
 use redb::{
     Database, Error as RedbError, ReadTransaction, ReadableDatabase, ReadableTable,
-    TableDefinition, WriteTransaction,
+    backends::InMemoryBackend,
 };
 
 const TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("kv");
@@ -33,6 +33,19 @@ impl RedbBackend {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, RedbError> {
         let db = Database::create(path)?;
         Ok(Self { db })
+    }
+    /// Creates a new in-memory redb database.
+    #[must_use]
+    pub fn in_memory() -> Self {
+        #[expect(
+            clippy::expect_used,
+            reason = "In-memory database creation is infallible"
+        )]
+        let db = Database::builder()
+            .create_with_backend(InMemoryBackend::new())
+            .expect("In-memory database creation failed");
+
+        Self { db }
     }
 }
 
