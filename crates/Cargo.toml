@@ -1,11 +1,12 @@
 [workspace]
-members = ["bin", "core", "cli", "executor", "signer", "signer-alloy", "vault"]
+members = ["bin", "core", "cli", "executor", "primitives", "signer", "signer-alloy", "vault"]
 resolver = "2"
 
 [workspace.dependencies]
 edw-core = { path = "core" }
 edw-cli = { path = "cli" }
 edw-executor = {path = "executor/"}
+edw-primitives = { path = "primitives/" }
 edw-signer = {path = "signer/"}
 edw-vault = {path = "vault/"}
 
