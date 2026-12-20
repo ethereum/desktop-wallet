@@ -1,0 +1,12 @@
+[package]
+name = "edw-store-redb"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+async-trait.workspace = true
+edw-store.workspace = true
+redb.workspace = true
+
+[lints]
+workspace = true

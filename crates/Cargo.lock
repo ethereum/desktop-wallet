@@ -2701,6 +2701,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "edw-store-redb"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "edw-store",
+ "redb",
+]
+
+[[package]]
 name = "edw-vault"
 version = "0.0.1"
 dependencies = [
@@ -4854,6 +4863,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "redb"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
