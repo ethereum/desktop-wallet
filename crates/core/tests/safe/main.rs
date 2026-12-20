@@ -125,8 +125,6 @@ async fn an_owner_approves_calls_that_another_account_sends()
     let chain = chain().await?;
     let owner = SignerOwner(signer(&chain.anvil, 1));
     let safe = safe_owned_by(&chain, owner.0.address()).await?;
-    safe.check_sole_owner(owner.0.address(), &chain.endpoint)
-        .await?;
     let calls = [
         Call::new(Address::repeat_byte(0x41), Bytes::new(), U256::from(1_000)),
         Call::new(Address::repeat_byte(0x42), Bytes::new(), U256::from(2_000)),
@@ -157,14 +155,37 @@ async fn an_approval_by_a_non_owner_fails_before_anything_is_sent()
         U256::from(1_000),
     )];
 
+    let payer_nonce = chain
+        .endpoint
+        .transaction_count(chain.payer.address())
+        .await?;
+
     let result = safe
         .approve(&calls, &stranger, chain.payer.address(), &chain.endpoint)
         .await;
 
     assert!(matches!(result, Err(SafeError::WouldFail(_))));
+    assert_eq!(
+        chain
+            .endpoint
+            .transaction_count(chain.payer.address())
+            .await?,
+        payer_nonce
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "run with `cargo test -- --ignored`"]
+async fn only_the_sole_owner_passes_the_owner_check() -> Result<(), Box<dyn std::error::Error>> {
+    let chain = chain().await?;
+    let owner = signer(&chain.anvil, 1).address();
+    let stranger = signer(&chain.anvil, 2).address();
+    let safe = safe_owned_by(&chain, owner).await?;
+
+    safe.check_sole_owner(owner, &chain.endpoint).await?;
     assert!(matches!(
-        safe.check_sole_owner(stranger.0.address(), &chain.endpoint)
-            .await,
+        safe.check_sole_owner(stranger, &chain.endpoint).await,
         Err(SafeError::NotOwner { .. })
     ));
     Ok(())

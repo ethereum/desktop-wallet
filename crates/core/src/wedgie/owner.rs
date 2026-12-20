@@ -414,6 +414,10 @@ mod tests {
 
         let result = owner.sign_safe_tx(&tx(Bytes::new()), SAFE, CHAIN_ID).await;
 
-        assert!(matches!(result, Err(SafeOwnerError::Other(_))));
+        assert!(matches!(
+            result,
+            Err(SafeOwnerError::Other(error))
+                if error.to_string().contains("safeTxHash differs")
+        ));
     }
 }

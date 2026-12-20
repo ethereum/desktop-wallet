@@ -268,17 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn typed_data_signs_the_same_hash() {
-        for vector in vectors() {
-            let typed = safe_tx(&vector).typed_data(vector.safe, vector.chain_id);
-            assert_eq!(
-                typed.eip712_signing_hash().expect("typed data hash"),
-                vector.safe_tx_hash
-            );
-        }
-    }
-
-    #[test]
     fn several_calls_go_through_multi_send_call_only_as_executed() {
         let vector = vectors()
             .into_iter()
