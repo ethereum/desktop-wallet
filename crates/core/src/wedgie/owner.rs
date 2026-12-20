@@ -98,8 +98,8 @@ impl SafeOwner for WedgieOwner {
         let zero = Address::ZERO.to_string();
         let request = json!({
             "type": "pq_sign",
-            "both": true,
             "tx": {
+                "both": true,
                 "chainId": chain_id,
                 "safe": safe.to_string(),
                 "to": tx.to.to_string(),
@@ -288,7 +288,8 @@ mod tests {
         hex::encode(keys().pq)
     }
 
-    /// Signs like PQ Safe Signer: a log line, the signature in 256-byte pieces, then `pq_sig`.
+    /// Signs like PQ Safe Signer: a log line, the signature in 256-byte pieces, then `pq_sig`,
+    /// with the chip's signature only when `tx.both` asks for it.
     fn signs(signature: Vec<u8>, safe_tx_hash: B256) -> impl FnMut(&Value) -> String + Send {
         move |request| {
             if request["type"] == "pq_data" {
@@ -300,13 +301,15 @@ mod tests {
             for piece in signature.chunks(256) {
                 writeln!(out, "@sig \"{}\"", hex::encode(piece)).expect("writes to a String");
             }
-            let owner = keys().owner();
-            out + &line(&json!({
+            let mut answer = json!({
                 "id": request["id"], "type": "pq_sig", "safeTxHash": safe_tx_hash,
                 "pk": hex::encode(keys().pq), "bytes": 5646, "count": 8,
-                "curve": {"r": R, "s": S, "authenticatorData": "0xa1a2", "clientDataFields": FIELDS},
-                "slhHash": slh_hash(CHAIN_ID, owner, safe_tx_hash),
-            }))
+            });
+            if request["tx"]["both"] == true {
+                answer["curve"] = json!({"r": R, "s": S, "authenticatorData": "0xa1a2", "clientDataFields": FIELDS});
+                answer["slhHash"] = json!(slh_hash(CHAIN_ID, keys().owner(), safe_tx_hash));
+            }
+            out + &line(&answer)
         }
     }
 
