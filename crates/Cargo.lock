@@ -2685,6 +2685,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "edw-store"
+version = "0.0.1"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "edw-vault"
 version = "0.0.1"
 dependencies = [
