@@ -2,7 +2,7 @@ use std::path::Path;
 
 use edw_store::{Backend, BackendError, BackendRead, BackendWrite, Change, Changes};
 use redb::{
-    Database, Error as RedbError, ReadTransaction, ReadableDatabase, ReadableTable,
+    Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction,
     backends::InMemoryBackend,
 };
 
@@ -30,10 +30,12 @@ impl RedbBackend {
     /// - If a file already exists at the specified path, it will be opened.
     ///
     /// Returns an error if the database cannot be created or opened.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, RedbError> {
-        let db = Database::create(path)?;
+    #[must_use]
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, BackendError> {
+        let db = Database::create(path).map_err(BackendError::new)?;
         Ok(Self { db })
     }
+
     /// Creates a new in-memory redb database.
     #[must_use]
     pub fn in_memory() -> Self {
@@ -65,7 +67,13 @@ impl Backend for RedbBackend {
 #[async_trait::async_trait]
 impl BackendRead for ReadTx {
     async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, BackendError> {
-        let table = self.tx.open_table(TABLE).map_err(BackendError::new)?;
+        let table = match self.tx.open_table(TABLE) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(BackendError::new(e)),
+        };
 
         if let Some(v) = table.get(key).map_err(BackendError::new)? {
             Ok(Some(v.value().to_vec()))
@@ -78,7 +86,13 @@ impl BackendRead for ReadTx {
 #[async_trait::async_trait]
 impl BackendRead for WriteTx {
     async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, BackendError> {
-        let table = self.tx.open_table(TABLE).map_err(BackendError::new)?;
+        let table = match self.tx.open_table(TABLE) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(BackendError::new(e)),
+        };
 
         if let Some(v) = table.get(key).map_err(BackendError::new)? {
             Ok(Some(v.value().to_vec()))
