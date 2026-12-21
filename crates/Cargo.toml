@@ -1,5 +1,5 @@
 [workspace]
-members = ["bin", "core", "cli", "executor", "primitives", "signer", "signer-alloy", "vault"]
+members = ["bin", "core", "cli", "executor", "primitives", "signer", "signer-alloy", "store", "store-redb", "vault"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -8,6 +8,8 @@ edw-cli = { path = "cli" }
 edw-executor = {path = "executor/"}
 edw-primitives = { path = "primitives/" }
 edw-signer = {path = "signer/"}
+edw-store = { path = "store/" }
+edw-store-redb = { path = "store-redb/" }
 edw-vault = {path = "vault/"}
 
 tokio = { version = "1", features = ["full"] }
@@ -55,6 +57,7 @@ zeroize = { version = "1", features = ["derive"] }
 kohaku-stealth = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "432884fdb6c67ed647e7ad17bfec4792d43c3052" }
 kohaku-fork-kit = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "432884fdb6c67ed647e7ad17bfec4792d43c3052" }
 kohaku-userop-kit = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "432884fdb6c67ed647e7ad17bfec4792d43c3052" }
+redb = "5.0"
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }

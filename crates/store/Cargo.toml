@@ -1,0 +1,21 @@
+[package]
+name = "edw-store"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+argon2.workspace = true
+async-trait.workspace = true
+chacha20poly1305.workspace = true
+hkdf.workspace = true
+postcard = { workspace = true, features = ["use-std"] }
+serde = { workspace = true, features = ["derive"] }
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true
