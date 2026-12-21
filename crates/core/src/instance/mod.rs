@@ -2,16 +2,13 @@ use std::path::{Path, PathBuf};
 
 pub use address::FreshAddress;
 pub use data_dir::DataDir;
+use edw_network::{Network, NetworkEndpointError, NetworkId};
 use edw_store::{BackendError, Store, StoreError};
 use edw_store_redb::RedbBackend;
 use uuid::Uuid;
 
 use crate::{
-    asset::AssetError,
-    fs::create_private_dir,
-    mnemonic::MnemonicError,
-    network::{Network, NetworkId, endpoint::NetworkEndpointError},
-    profile::ProfileError,
+    asset::AssetError, fs::create_private_dir, mnemonic::MnemonicError, profile::ProfileError,
 };
 
 mod address;

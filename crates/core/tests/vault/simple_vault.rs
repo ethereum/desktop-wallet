@@ -10,10 +10,10 @@ use alloy_sol_types::sol;
 use edw_core::{
     asset::AssetId,
     executor::{Executor, simple::SimpleExecutor},
-    network::{NetworkEndpoint, SimpleNetworkEndpoint},
     signer::{Signer, simple::SimpleSigner},
     vault::{Vault, simple::SimpleVault},
 };
+use edw_network::{NetworkEndpoint, SimpleNetworkEndpoint};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 

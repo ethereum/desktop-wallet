@@ -12,10 +12,10 @@ use edw_core::{
     external_signer::{ExternalSigner, SeedDevice},
     instance::{Instance, InstanceError},
     mnemonic::{MnemonicError, scan::EoaScan},
-    network::NetworkEndpoint,
     profile::ProfileRecord,
     signer::ledger::LedgerDevice,
 };
+use edw_network::NetworkEndpoint;
 use serde::Serialize;
 use zeroize::Zeroizing;
 

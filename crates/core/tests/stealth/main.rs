@@ -6,10 +6,10 @@ use edw_core::{
     broadcast::{prepare_call, submit_prepared, submit_user_operation},
     call::Call,
     mnemonic::Mnemonic,
-    network::SimpleNetworkEndpoint,
     signer::simple::SimpleSigner,
     stealth::{announce_call, get_registered_meta_address, new_announcement, register_keys_call},
 };
+use edw_network::SimpleNetworkEndpoint;
 use futures::TryStreamExt;
 use kohaku_fork_kit::Fork;
 use kohaku_stealth::{

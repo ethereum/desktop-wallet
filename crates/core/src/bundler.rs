@@ -8,13 +8,12 @@ use alloy_primitives::B256;
 use alloy_provider::{ProviderBuilder, RootProvider};
 use alloy_rpc_types_eth::state::StateOverride;
 use alloy_transport::{TransportError, TransportErrorKind, TransportResult};
+use edw_network::http::outbound_http;
 use kohaku_userop_kit::{
     SignableUserOperation, SignedUserOperation, UserOperationGasLimits, UserOperationReceipt,
     bundler::{Bundler, PendingUserOperation, Pimlico},
 };
 pub use reqwest::Url;
-
-use crate::network::http::outbound_http;
 
 const BUNDLER_TIMEOUT: Duration = Duration::from_mins(3);
 

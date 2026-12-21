@@ -7,9 +7,9 @@ use alloy_eips::eip7702::{
 use alloy_primitives::{Address, Bytes, U256, address};
 use alloy_rpc_types_eth::TransactionRequest;
 use alloy_sol_types::{SolCall, eip712_domain};
+use edw_network::NetworkEndpointError;
 
 use crate::{
-    network::endpoint::NetworkEndpointError,
     prelude::*,
     signer::{Signer, SignerError},
 };

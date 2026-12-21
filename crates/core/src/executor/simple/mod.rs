@@ -5,13 +5,13 @@ use alloy_network::{
 };
 use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::TransactionRequest;
+use edw_network::NetworkEndpointError;
 use tracing::info;
 
 use crate::{
     call::Call,
     delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError},
     executor::{CallId, CallReceipt, Executor, ExecutorError},
-    network::endpoint::NetworkEndpointError,
     prelude::*,
     signer::Signer,
 };

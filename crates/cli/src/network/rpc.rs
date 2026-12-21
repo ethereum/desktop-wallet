@@ -1,7 +1,7 @@
 use std::{fmt, num::NonZeroU64, time::Duration};
 
 use clap::{Args, Subcommand};
-use edw_core::network::{DEFAULT_EVENT_BLOCK_RANGE, RpcConfig, RpcConfigKind};
+use edw_network::{DEFAULT_EVENT_BLOCK_RANGE, RpcConfig, RpcConfigKind};
 use serde::Serialize;
 
 use crate::{GlobalArgs, report::Report};

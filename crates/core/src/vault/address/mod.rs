@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use alloy_primitives::{Address, U256};
+use edw_network::NetworkEndpointError;
 pub use record::DerivedAddress;
 
 use crate::{
     asset::{self, AssetError},
-    network::endpoint::NetworkEndpointError,
     prelude::*,
     vault::{Balance, Visibility},
 };
@@ -69,9 +69,9 @@ impl From<AddressVaultError> for VaultError {
 mod tests {
     use alloy_primitives::{Bytes, address};
     use alloy_transport::mock::Asserter;
+    use edw_network::test_support::mocked_provider;
 
     use super::*;
-    use crate::test_support::mocked_provider;
 
     const TOKEN: Address = address!("0x1111111111111111111111111111111111111111");
 

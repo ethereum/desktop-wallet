@@ -1,8 +1,8 @@
+use edw_network::{bundler_config::default_bundler_urls, http::parse_http_url};
 use edw_store::WriteTx;
 use reqwest::Url;
 
 use super::{Instance, InstanceError, keys};
-use crate::network::{bundler_config::default_bundler_urls, http::parse_http_url};
 
 impl Instance {
     /// Bundler URLs in fallback order. Seeds the chain's default the first time the record is
@@ -81,8 +81,10 @@ fn normalize_url(url: &str) -> Result<String, InstanceError> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use edw_network::NetworkId;
+
     use super::super::Instance;
-    use crate::{instance::InstanceError, network::NetworkId};
+    use crate::instance::InstanceError;
 
     #[tokio::test]
     async fn a_missing_bundler_record_seeds_pimlico_on_mainnet() {

@@ -1,16 +1,14 @@
 //! logic for stealth addresses
 
 use alloy_primitives::{Address, U256};
+use edw_network::{Network, NetworkEndpoint};
 use kohaku_stealth::{
     contracts::{Deployment, announce, register_keys},
     provider::{ContractError, StealthProviderExt},
     scheme3::{Announcement, MetaAddress, SchemeId3, StealthScheme, StealthSchemeError},
 };
 
-use crate::{
-    call::Call,
-    network::{Network, NetworkEndpoint},
-};
+use crate::call::Call;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StealthError {
@@ -87,10 +85,10 @@ mod tests {
     use alloy_primitives::Bytes;
     use alloy_sol_types::SolValue;
     use alloy_transport::mock::Asserter;
+    use edw_network::{NetworkPreset, test_support::mocked_provider};
     use kohaku_stealth::scheme3::Account;
 
     use super::*;
-    use crate::{network::NetworkPreset, test_support::mocked_provider};
 
     const REGISTRANT: Address = Address::repeat_byte(0x11);
 

@@ -1,7 +1,7 @@
 use std::fmt;
 
 use clap::Args;
-use edw_core::network::RpcConfigKind;
+use edw_network::RpcConfigKind;
 use serde::Serialize;
 
 use super::rpc::interval_label;

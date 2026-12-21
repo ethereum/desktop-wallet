@@ -6,6 +6,7 @@ use alloy_network::{
 use alloy_primitives::{Address, TxHash, U256};
 use alloy_rpc_types_eth::{TransactionReceipt, TransactionRequest};
 use alloy_transport::TransportError;
+use edw_network::NetworkEndpointError;
 use kohaku_userop_kit::{
     UserOperationRequest,
     bundler::{Bundler, PrepareUserOperationError},
@@ -16,7 +17,6 @@ use crate::{
     bundler::{BundlerList, BundlerListError, Url},
     call::Call,
     delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate},
-    network::endpoint::NetworkEndpointError,
     prelude::*,
     signer::{Signer, SignerError},
     user_operation,
@@ -343,9 +343,10 @@ mod tests {
     use alloy_primitives::Signature;
     use alloy_signer::k256::ecdsa::SigningKey;
     use alloy_transport::mock::Asserter;
+    use edw_network::test_support::mocked_provider;
 
     use super::*;
-    use crate::{signer::simple::SimpleSigner, test_support::mocked_provider};
+    use crate::signer::simple::SimpleSigner;
 
     struct DecliningSigner;
 

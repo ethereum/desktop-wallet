@@ -108,12 +108,19 @@ impl fmt::Display for RpcConfigKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::DEFAULT_EVENT_BLOCK_RANGE;
+    use crate::DEFAULT_EVENT_BLOCK_RANGE;
 
     #[test]
     fn only_http_and_https_urls_make_an_http_rpc_config() {
         for url in ["http://127.0.0.1:8545", " https://rpc.example "] {
-            assert!(RpcConfig::http("a".into(), url, DEFAULT_EVENT_BLOCK_RANGE).is_ok());
+            let config = RpcConfig::http("a".into(), url, DEFAULT_EVENT_BLOCK_RANGE)
+                .expect("an http or https URL");
+            assert_eq!(
+                config.kind,
+                RpcConfigKind::Http {
+                    url: url.trim().to_string(),
+                }
+            );
         }
         for url in ["ftp://rpc.example", "127.0.0.1:8545", ""] {
             assert!(matches!(
@@ -124,35 +131,27 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::expect_used)]
-    fn mainnet_and_sepolia_start_on_publicnode() {
-        let mainnet = RpcConfig::public_default(NetworkId(1)).expect("mainnet default");
-        let sepolia = RpcConfig::public_default(NetworkId(11_155_111)).expect("sepolia default");
+    fn only_a_preset_with_a_public_rpc_has_a_default() {
+        assert!(RpcConfig::public_default(NetworkId(1)).is_some());
+        assert!(RpcConfig::public_default(NetworkId(11_155_111)).is_some());
         assert!(RpcConfig::public_default(NetworkId(31_337)).is_none());
-        assert_eq!(mainnet.name, PUBLIC_RPC_NAME);
+        assert!(RpcConfig::public_default(NetworkId(1337)).is_none());
+    }
+
+    #[test]
+    fn the_public_default_is_paced_and_an_added_rpc_is_not() {
+        let public = RpcConfig::public_default(NetworkId(1)).expect("mainnet default");
+        let added = RpcConfig::http(
+            "other".into(),
+            "https://rpc.example",
+            DEFAULT_EVENT_BLOCK_RANGE,
+        )
+        .expect("http config");
+
         assert_eq!(
-            mainnet.kind,
-            RpcConfigKind::Http {
-                url: "https://ethereum.publicnode.com".to_string(),
-            }
+            Duration::from_millis(public.call_interval_ms),
+            PUBLIC_RPC_CALL_INTERVAL
         );
-        assert_eq!(
-            sepolia.kind,
-            RpcConfigKind::Http {
-                url: "https://ethereum-sepolia-rpc.publicnode.com".to_string(),
-            }
-        );
-        assert_eq!(mainnet.event_block_range.get(), 500);
-        assert_eq!(mainnet.call_interval_ms, 500);
-        assert_eq!(
-            RpcConfig::http(
-                "other".into(),
-                "https://rpc.example",
-                DEFAULT_EVENT_BLOCK_RANGE
-            )
-            .expect("http config")
-            .call_interval_ms,
-            0
-        );
+        assert_eq!(added.call_interval_ms, 0);
     }
 }

@@ -153,7 +153,7 @@ async fn open_only_instance(
 
 #[cfg(test)]
 mod tests {
-    use edw_core::network::NetworkId;
+    use edw_network::NetworkId;
 
     use super::*;
 

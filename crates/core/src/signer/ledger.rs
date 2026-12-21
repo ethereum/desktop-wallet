@@ -17,6 +17,7 @@ use alloy_signer_ledger::{
         transports::{Ledger, LedgerAsync, native::NativeTransportError},
     },
 };
+use edw_network::NetworkEndpoint;
 use futures::lock::Mutex;
 use tokio::sync::OnceCell;
 
@@ -25,7 +26,6 @@ use crate::{
         MnemonicError,
         scan::{EoaScan, scan_with},
     },
-    network::NetworkEndpoint,
     signer::{Signer, SignerError},
 };
 
