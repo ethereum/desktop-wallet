@@ -46,7 +46,7 @@ impl GlobalArgs {
     pub async fn open(&self) -> anyhow::Result<Instance> {
         let data_dir = self.data_dir();
         let sessions = SessionFile::runtime();
-        let mut session = sessions.load_if_present().await;
+        let mut session = sessions.load_if_present();
         if let Some(held) = &session
             && held.data_dir == data_dir.path()
         {
@@ -71,7 +71,7 @@ impl GlobalArgs {
                 session.data_dir.display(),
                 data_dir.path().display()
             ))),
-            None if session::can_hold() => match sessions.check_readable().await {
+            None if session::can_hold() => match sessions.check_readable() {
                 Ok(()) => Err(failure::locked(
                     "wallet is locked; run `edw unlock` or set EDW_DECRYPTION_PASSWORD",
                 )),

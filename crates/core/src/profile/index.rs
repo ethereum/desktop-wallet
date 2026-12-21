@@ -1,22 +1,20 @@
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
 
-use super::db::{ProfileDatabaseError, ProfileDb, ProfileRecord};
-use crate::database::{Database, scoped::ScopedDatabase};
+use super::record::ProfileRecord;
 
 /// A profile index is a hardened BIP-32 child number, which must be below 2^31.
 const MAX_PROFILE_INDEX: u32 = (1 << 31) - 1;
 
-/// The instance's profiles: the index of records, plus a scope of its own per profile.
+/// The instance's profiles.
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ProfileIndex {
-    store: Arc<dyn Database>,
+    profiles: Vec<ProfileRecord>,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProfileError {
     #[error("profile name `{0}` is ambiguous")]
     Ambiguous(String),
-    #[error("database error: {0}")]
-    Database(#[from] ProfileDatabaseError),
     #[error("profile {mnemonic_index}/{profile_index} already exists")]
     Duplicate {
         mnemonic_index: u32,
@@ -31,18 +29,15 @@ pub enum ProfileError {
 }
 
 impl ProfileIndex {
-    pub fn new(store: Arc<dyn Database>) -> Self {
-        Self { store }
-    }
-
-    pub async fn list(&self) -> Result<Vec<ProfileRecord>, ProfileError> {
-        Ok(self.records().list_profiles().await?)
+    #[must_use]
+    pub fn list(&self) -> &[ProfileRecord] {
+        &self.profiles
     }
 
     /// The profile `selector` names: `mnemonic/profile` first, then a unique name, then a
     /// unique display name.
-    pub async fn find(&self, selector: &str) -> Result<ProfileRecord, ProfileError> {
-        let profiles = self.list().await?;
+    pub fn find(&self, selector: &str) -> Result<ProfileRecord, ProfileError> {
+        let profiles = &self.profiles;
         let pair = selector
             .split_once('/')
             .and_then(|(left, right)| Some((left.parse().ok()?, right.parse().ok()?)));
@@ -74,14 +69,14 @@ impl ProfileIndex {
     }
 
     /// Creates a profile on mnemonic `mnemonic_index`, at `profile_index` or else at the
-    /// smallest unused one. Writes its pointer; derives no keys.
-    pub async fn create(
-        &self,
+    /// smallest unused one. Derives no keys.
+    pub fn create(
+        &mut self,
         mnemonic_index: u32,
         profile_index: Option<u32>,
         name: Option<String>,
     ) -> Result<ProfileRecord, ProfileError> {
-        let mut profiles = self.list().await?;
+        let profiles = &self.profiles;
         let profile_index = profile_index.unwrap_or_else(|| {
             let mut used: Vec<u32> = profiles
                 .iter()
@@ -110,46 +105,36 @@ impl ProfileIndex {
         }
 
         let record = ProfileRecord::new(mnemonic_index, profile_index, name);
-        check_index(&record)?;
-        record.check_unique_name(&profiles)?;
-        ScopedDatabase::new(self.store.clone(), record.scope().as_bytes())
-            .put_pointer(mnemonic_index, profile_index)
-            .await?;
-        profiles.push(record.clone());
-        self.records().put_profiles(&profiles).await?;
+        self.check_can_create(&record)?;
+        self.profiles.push(record.clone());
         Ok(record)
     }
 
     /// Fails like [`Self::create`] would for `candidate`, without writing anything.
-    pub async fn check_can_create(&self, candidate: &ProfileRecord) -> Result<(), ProfileError> {
+    fn check_can_create(&self, candidate: &ProfileRecord) -> Result<(), ProfileError> {
         check_index(candidate)?;
-        candidate.check_unique_name(&self.list().await?)
+        candidate.check_unique_name(&self.profiles)
     }
 
-    pub async fn set_name(
-        &self,
+    pub fn set_name(
+        &mut self,
         mnemonic_index: u32,
         profile_index: u32,
         name: Option<String>,
     ) -> Result<ProfileRecord, ProfileError> {
-        let mut profiles = self.list().await?;
-        let Some(record) = profiles
-            .iter_mut()
-            .find(|profile| profile.key() == (mnemonic_index, profile_index))
+        let Some(position) = self
+            .profiles
+            .iter()
+            .position(|profile| profile.key() == (mnemonic_index, profile_index))
         else {
             return Err(ProfileError::Unresolved(format!(
                 "{mnemonic_index}/{profile_index}"
             )));
         };
-        *record = ProfileRecord::new(mnemonic_index, profile_index, name);
-        let updated = record.clone();
-        updated.check_unique_name(&profiles)?;
-        self.records().put_profiles(&profiles).await?;
+        let updated = ProfileRecord::new(mnemonic_index, profile_index, name);
+        updated.check_unique_name(&self.profiles)?;
+        self.profiles[position] = updated.clone();
         Ok(updated)
-    }
-
-    fn records(&self) -> ScopedDatabase {
-        ScopedDatabase::new(self.store.clone(), b"profiles")
     }
 }
 
@@ -163,37 +148,27 @@ fn check_index(record: &ProfileRecord) -> Result<(), ProfileError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::memory::MemoryDatabase;
 
-    fn index() -> ProfileIndex {
-        ProfileIndex::new(Arc::new(MemoryDatabase::new()))
-    }
-
-    #[tokio::test]
-    async fn create_accepts_indices_only_below_2_pow_31() {
-        let profiles = index();
-        profiles
-            .create(0, Some(MAX_PROFILE_INDEX), None)
-            .await
-            .unwrap();
+    #[test]
+    fn create_accepts_indices_only_below_2_pow_31() {
+        let mut profiles = ProfileIndex::default();
+        profiles.create(0, Some(MAX_PROFILE_INDEX), None).unwrap();
 
         let error = profiles
             .create(0, Some(MAX_PROFILE_INDEX + 1), Some("work".into()))
-            .await
             .unwrap_err();
         assert!(
             matches!(error, ProfileError::IndexOutOfRange(index) if index == MAX_PROFILE_INDEX + 1)
         );
     }
 
-    #[tokio::test]
-    async fn create_rejects_a_duplicate_pair_and_a_taken_display_name() {
-        let profiles = index();
-        profiles.create(0, Some(0), None).await.unwrap();
+    #[test]
+    fn create_rejects_a_duplicate_pair_and_a_taken_display_name() {
+        let mut profiles = ProfileIndex::default();
+        profiles.create(0, Some(0), None).unwrap();
 
         let duplicate_pair = profiles
             .create(0, Some(0), Some("work".into()))
-            .await
             .unwrap_err();
         assert!(matches!(
             duplicate_pair,
@@ -203,48 +178,35 @@ mod tests {
             }
         ));
 
-        let duplicate_name = profiles.create(1, Some(0), None).await.unwrap_err();
+        let duplicate_name = profiles.create(1, Some(0), None).unwrap_err();
         assert!(matches!(
             duplicate_name,
             ProfileError::DuplicateName(name) if name == "default"
         ));
     }
 
-    #[tokio::test]
-    async fn set_name_rejects_a_taken_display_name() {
-        let profiles = index();
-        profiles
-            .create(0, Some(0), Some("work".into()))
-            .await
-            .unwrap();
-        profiles
-            .create(0, Some(1), Some("travel".into()))
-            .await
-            .unwrap();
+    #[test]
+    fn set_name_rejects_a_taken_display_name() {
+        let mut profiles = ProfileIndex::default();
+        profiles.create(0, Some(0), Some("work".into())).unwrap();
+        profiles.create(0, Some(1), Some("travel".into())).unwrap();
 
-        let error = profiles
-            .set_name(0, 1, Some("work".into()))
-            .await
-            .unwrap_err();
+        let error = profiles.set_name(0, 1, Some("work".into())).unwrap_err();
         assert!(matches!(
             error,
             ProfileError::DuplicateName(name) if name == "work"
         ));
     }
 
-    #[tokio::test]
-    async fn create_without_an_index_fills_the_first_hole_on_that_mnemonic() {
-        let profiles = index();
-        profiles.create(0, Some(0), None).await.unwrap();
-        profiles
-            .create(0, Some(3), Some("cold".into()))
-            .await
-            .unwrap();
+    #[test]
+    fn create_without_an_index_fills_the_first_hole_on_that_mnemonic() {
+        let mut profiles = ProfileIndex::default();
+        profiles.create(0, Some(0), None).unwrap();
+        profiles.create(0, Some(3), Some("cold".into())).unwrap();
 
         assert_eq!(
             profiles
                 .create(0, None, Some("a".into()))
-                .await
                 .unwrap()
                 .profile_index,
             1
@@ -252,27 +214,23 @@ mod tests {
         assert_eq!(
             profiles
                 .create(1, None, Some("b".into()))
-                .await
                 .unwrap()
                 .profile_index,
             0
         );
     }
 
-    #[tokio::test]
-    async fn find_prefers_the_pair_then_the_name_then_the_display_name() {
-        let profiles = index();
-        profiles
-            .create(0, Some(0), Some("work".into()))
-            .await
-            .unwrap();
-        profiles.create(0, Some(1), None).await.unwrap();
+    #[test]
+    fn find_prefers_the_pair_then_the_name_then_the_display_name() {
+        let mut profiles = ProfileIndex::default();
+        profiles.create(0, Some(0), Some("work".into())).unwrap();
+        profiles.create(0, Some(1), None).unwrap();
 
-        assert_eq!(profiles.find("0/1").await.unwrap().key(), (0, 1));
-        assert_eq!(profiles.find("work").await.unwrap().key(), (0, 0));
-        assert_eq!(profiles.find("profile #1").await.unwrap().key(), (0, 1));
+        assert_eq!(profiles.find("0/1").unwrap().key(), (0, 1));
+        assert_eq!(profiles.find("work").unwrap().key(), (0, 0));
+        assert_eq!(profiles.find("profile #1").unwrap().key(), (0, 1));
         assert!(matches!(
-            profiles.find("nobody").await,
+            profiles.find("nobody"),
             Err(ProfileError::Unresolved(_))
         ));
     }

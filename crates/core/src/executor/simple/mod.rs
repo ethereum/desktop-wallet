@@ -5,7 +5,6 @@ use alloy_network::{
 };
 use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::TransactionRequest;
-use alloy_signer_local::PrivateKeySigner;
 use tracing::info;
 
 use crate::{
@@ -14,10 +13,7 @@ use crate::{
     executor::{CallId, CallReceipt, Executor, ExecutorError},
     network::endpoint::NetworkEndpointError,
     prelude::*,
-    signer::{
-        Signer,
-        simple::{SimpleSigner, SimpleSignerError},
-    },
+    signer::Signer,
 };
 
 const SIMPLE_EXECUTOR_TAG: &str = "simple-executor";
@@ -38,8 +34,6 @@ pub struct SimpleExecutor {
 pub enum SimpleExecutorError {
     #[error(transparent)]
     Delegate(#[from] SimpleDelegateError),
-    #[error("signer error: {0}")]
-    Signer(#[from] SimpleSignerError),
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
     #[error("transaction builder error: {0}")]
@@ -62,19 +56,6 @@ impl SimpleExecutor {
         provider: Arc<dyn NetworkEndpoint>,
     ) -> Result<Self, SimpleExecutorError> {
         Self::new_with_implementation(signer, SIMPLE_DELEGATE_ADDRESS, provider).await
-    }
-
-    /// Creates a new `SimpleExecutor` with a random signer
-    ///
-    /// # Errors
-    /// Returns an error if there is a RPC error.
-    pub async fn new_with_random(
-        provider: Arc<dyn NetworkEndpoint>,
-        db: Arc<dyn Database>,
-    ) -> Result<Self, SimpleExecutorError> {
-        let signer =
-            SimpleSigner::new(PrivateKeySigner::random().credential().clone(), &db).await?;
-        Self::new(Arc::new(signer), provider).await
     }
 
     /// Creates a new `SimpleExecutor` instance.

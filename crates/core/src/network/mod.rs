@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 pub mod alloy;
 pub mod bundler_config;
-pub mod db;
 pub mod endpoint;
 pub mod http;
 mod logs;

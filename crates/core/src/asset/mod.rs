@@ -4,7 +4,7 @@
 //! tracks any other ERC-20 it opts into. That other token's metadata is read from the network
 //! once, when it is first opted into, and is then registered wallet-wide.
 //!
-//! Functions take `wallet`, the network scope, and `profile`, the profile's own scope.
+//! Functions take `registered`, the wallet-wide ERC-20s, and `profile`, one profile's choices.
 
 use alloy_primitives::{
     Address, Bytes, U256, address,
@@ -15,13 +15,9 @@ use alloy_sol_types::{SolCall, sol};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    asset::db::{AssetDatabaseError, AssetDb},
     call::Call,
-    database::Database,
     network::{NetworkEndpoint, NetworkId, endpoint::NetworkEndpointError},
 };
-
-pub mod db;
 
 sol!(
     contract Erc20 {
@@ -50,6 +46,12 @@ pub struct Erc20Asset {
     pub decimals: u8,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileAssets {
+    pub opted_in: Vec<Address>,
+    pub opted_out: Vec<Address>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ParseAmountError {
     #[error("amount `{0}` is negative")]
@@ -60,8 +62,6 @@ pub enum ParseAmountError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AssetError {
-    #[error("database error: {0}")]
-    Database(#[from] AssetDatabaseError),
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
     #[error("{0} returned no valid balanceOf(); it may not be an ERC-20")]
@@ -152,19 +152,18 @@ pub fn default_erc20s(network: NetworkId) -> Vec<Erc20Asset> {
 
 /// The ERC-20s a profile reads: the network's defaults, minus those it opted out of, then its
 /// opted-in assets, each once.
-pub async fn profile_erc20s(
-    wallet: &dyn Database,
-    profile: &dyn Database,
+pub fn profile_erc20s(
+    registered: &[Erc20Asset],
+    profile: &ProfileAssets,
     network: NetworkId,
 ) -> Result<Vec<Erc20Asset>, AssetError> {
-    let opted_out = profile.get_opted_out().await?;
+    let opted_out = &profile.opted_out;
     let mut assets: Vec<Erc20Asset> = default_erc20s(network)
         .into_iter()
         .filter(|asset| !opted_out.contains(&asset.address))
         .collect();
-    let registered = wallet.get_erc20s().await?;
 
-    for address in profile.get_opted_in().await? {
+    for &address in &profile.opted_in {
         if opted_out.contains(&address) || assets.iter().any(|asset| asset.address == address) {
             continue;
         }
@@ -177,50 +176,57 @@ pub async fn profile_erc20s(
     Ok(assets)
 }
 
-/// Opts the profile into the ERC-20 at `address`.
-///
-/// A default needs no opt-in record. Opting into one that was opted out clears that opt-out.
-pub async fn opt_in(
-    wallet: &dyn Database,
-    profile: &dyn Database,
+/// Looks up an ERC-20 asset by its address, falling back to reading it from the network if not registered.
+pub async fn lookup_erc20(
+    registered: &[Erc20Asset],
     endpoint: &dyn NetworkEndpoint,
     network: NetworkId,
     address: Address,
 ) -> Result<Erc20Asset, AssetError> {
     if let Some(asset) = default_erc20s(network)
         .into_iter()
+        .chain(registered.iter().cloned())
         .find(|asset| asset.address == address)
     {
-        clear_opt_out(profile, address).await?;
         return Ok(asset);
     }
+    read_erc20(endpoint, address).await
+}
 
-    let mut registered = wallet.get_erc20s().await?;
-    let asset = if let Some(asset) = registered.iter().find(|asset| asset.address == address) {
-        asset.clone()
-    } else {
-        let asset = read_erc20(endpoint, address).await?;
-        registered.push(asset.clone());
-        wallet.put_erc20s(&registered).await?;
-        asset
-    };
-
-    let mut opted_in = profile.get_opted_in().await?;
-    if !opted_in.contains(&address) {
-        opted_in.push(address);
-        profile.put_opted_in(&opted_in).await?;
+/// Opts the profile into `asset`.
+///
+/// A default needs no opt-in record. Opting into one that was opted out clears that opt-out.
+pub fn opt_in(
+    registered: &mut Vec<Erc20Asset>,
+    profile: &mut ProfileAssets,
+    network: NetworkId,
+    asset: Erc20Asset,
+) {
+    let address = asset.address;
+    if default_erc20s(network)
+        .iter()
+        .any(|default| default.address == address)
+    {
+        clear_opt_out(profile, address);
+        return;
     }
-    clear_opt_out(profile, address).await?;
-    Ok(asset)
+
+    if !registered.iter().any(|known| known.address == address) {
+        registered.push(asset);
+    }
+    if !profile.opted_in.contains(&address) {
+        profile.opted_in.push(address);
+    }
+    clear_opt_out(profile, address);
 }
 
 /// Stops the profile tracking the ERC-20 at `address` and returns the asset it stopped tracking.
 ///
 /// A default is recorded as opted out, so it stays out until opted back in. An extra opt-in is
-/// removed from `optedIn`. An address the profile does not track is an error.
-pub async fn opt_out(
-    wallet: &dyn Database,
-    profile: &dyn Database,
+/// removed from `opted_in`. An address the profile does not track is an error.
+pub fn opt_out(
+    registered: &[Erc20Asset],
+    profile: &mut ProfileAssets,
     network: NetworkId,
     address: Address,
 ) -> Result<Erc20Asset, AssetError> {
@@ -230,47 +236,36 @@ pub async fn opt_out(
     {
         asset
     } else {
-        let registered = wallet.get_erc20s().await?;
         registered
-            .into_iter()
+            .iter()
             .find(|asset| asset.address == address)
+            .cloned()
             .ok_or(AssetError::NotTracked(address))?
     };
 
     let is_default = default_erc20s(network)
         .iter()
         .any(|asset| asset.address == address);
-    let mut opted_in = profile.get_opted_in().await?;
-    if let Some(index) = opted_in.iter().position(|opted| *opted == address) {
-        opted_in.remove(index);
-        profile.put_opted_in(&opted_in).await?;
+    if let Some(index) = profile.opted_in.iter().position(|opted| *opted == address) {
+        profile.opted_in.remove(index);
     } else if !is_default {
         return Err(AssetError::NotTracked(address));
     }
 
     if is_default {
-        remember_opt_out(profile, address).await?;
+        remember_opt_out(profile, address);
     }
     Ok(asset)
 }
 
-async fn clear_opt_out(profile: &dyn Database, address: Address) -> Result<(), AssetError> {
-    let mut opted_out = profile.get_opted_out().await?;
-    let Some(index) = opted_out.iter().position(|opted| *opted == address) else {
-        return Ok(());
-    };
-    opted_out.remove(index);
-    profile.put_opted_out(&opted_out).await?;
-    Ok(())
+fn clear_opt_out(profile: &mut ProfileAssets, address: Address) {
+    profile.opted_out.retain(|opted| *opted != address);
 }
 
-async fn remember_opt_out(profile: &dyn Database, address: Address) -> Result<(), AssetError> {
-    let mut opted_out = profile.get_opted_out().await?;
-    if !opted_out.contains(&address) {
-        opted_out.push(address);
-        profile.put_opted_out(&opted_out).await?;
+fn remember_opt_out(profile: &mut ProfileAssets, address: Address) {
+    if !profile.opted_out.contains(&address) {
+        profile.opted_out.push(address);
     }
-    Ok(())
 }
 
 /// Formats `amount` base units as a decimal string with no trailing fractional zeros, such as `1.5`.
@@ -407,7 +402,7 @@ mod tests {
     use alloy_transport::mock::Asserter;
 
     use super::*;
-    use crate::{database::memory::MemoryDatabase, test_support::mocked_provider};
+    use crate::test_support::mocked_provider;
 
     const MAINNET: NetworkId = NetworkId(1);
     const TOKEN: Address = address!("0x1111111111111111111111111111111111111111");
@@ -518,21 +513,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opting_into_a_default_touches_neither_the_network_nor_the_store() {
-        let (wallet, profile) = (MemoryDatabase::new(), MemoryDatabase::new());
+    async fn opting_into_a_default_touches_neither_the_network_nor_the_registry() {
+        let (mut registered, mut profile) = (Vec::new(), ProfileAssets::default());
         let endpoint = mocked_provider(&Asserter::new());
 
-        opt_in(&wallet, &profile, endpoint.as_ref(), MAINNET, usdc())
+        let asset = lookup_erc20(&registered, endpoint.as_ref(), MAINNET, usdc())
             .await
             .unwrap();
+        opt_in(&mut registered, &mut profile, MAINNET, asset);
 
-        assert!(wallet.get_erc20s().await.unwrap().is_empty());
-        assert!(profile.get_opted_in().await.unwrap().is_empty());
+        assert!(registered.is_empty());
+        assert!(profile.opted_in.is_empty());
     }
 
     #[tokio::test]
     async fn metadata_is_read_once_per_wallet() {
-        let wallet = MemoryDatabase::new();
+        let mut registered = Vec::new();
         let asserter = Asserter::new();
         respond(&asserter, &Erc20::decimalsCall::abi_encode_returns(&8));
         respond(
@@ -541,23 +537,23 @@ mod tests {
         );
         let endpoint = mocked_provider(&asserter);
 
-        for profile in [MemoryDatabase::new(), MemoryDatabase::new()] {
-            let asset = opt_in(&wallet, &profile, endpoint.as_ref(), MAINNET, TOKEN)
+        for mut profile in [ProfileAssets::default(), ProfileAssets::default()] {
+            let asset = lookup_erc20(&registered, endpoint.as_ref(), MAINNET, TOKEN)
                 .await
                 .unwrap();
+            opt_in(&mut registered, &mut profile, MAINNET, asset.clone());
             assert_eq!((asset.symbol.as_str(), asset.decimals), ("WBTC", 8));
         }
     }
 
     #[tokio::test]
     async fn an_undecodable_symbol_registers_as_unknown() {
-        let (wallet, profile) = (MemoryDatabase::new(), MemoryDatabase::new());
         let asserter = Asserter::new();
         respond(&asserter, &Erc20::decimalsCall::abi_encode_returns(&18));
         respond(&asserter, B256::left_padding_from(b"MKR").as_slice());
         let endpoint = mocked_provider(&asserter);
 
-        let asset = opt_in(&wallet, &profile, endpoint.as_ref(), MAINNET, TOKEN)
+        let asset = lookup_erc20(&[], endpoint.as_ref(), MAINNET, TOKEN)
             .await
             .unwrap();
 
@@ -565,46 +561,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_symbol_read_registers_nothing() {
-        let (wallet, profile) = (MemoryDatabase::new(), MemoryDatabase::new());
+    async fn a_failed_symbol_read_is_a_network_error() {
         let asserter = Asserter::new();
         respond(&asserter, &Erc20::decimalsCall::abi_encode_returns(&18));
         asserter.push_failure_msg("unavailable");
         let endpoint = mocked_provider(&asserter);
 
-        let result = opt_in(&wallet, &profile, endpoint.as_ref(), MAINNET, TOKEN).await;
+        let result = lookup_erc20(&[], endpoint.as_ref(), MAINNET, TOKEN).await;
 
         assert!(matches!(result, Err(AssetError::Network(_))));
-        assert!(wallet.get_erc20s().await.unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn an_address_without_displayable_decimals_is_refused_and_not_opted_into() {
+    async fn an_address_without_displayable_decimals_is_refused() {
         for reply in [vec![], Erc20::decimalsCall::abi_encode_returns(&78)] {
-            let (wallet, profile) = (MemoryDatabase::new(), MemoryDatabase::new());
             let asserter = Asserter::new();
             respond(&asserter, &reply);
             let endpoint = mocked_provider(&asserter);
 
-            let result = opt_in(&wallet, &profile, endpoint.as_ref(), MAINNET, TOKEN).await;
+            let result = lookup_erc20(&[], endpoint.as_ref(), MAINNET, TOKEN).await;
 
             assert!(matches!(result, Err(AssetError::NoDecimals(TOKEN))));
-            assert!(profile.get_opted_in().await.unwrap().is_empty());
         }
     }
 
-    #[tokio::test]
-    async fn a_profile_reads_the_defaults_then_its_opt_ins_each_once() {
-        let (wallet, profile) = (MemoryDatabase::new(), MemoryDatabase::new());
-        let extra = Erc20Asset::known(TOKEN, "EXTRA", 8);
-        wallet
-            .put_erc20s(std::slice::from_ref(&extra))
-            .await
-            .unwrap();
-        profile.put_opted_in(&[usdc(), TOKEN]).await.unwrap();
+    #[test]
+    fn a_profile_reads_the_defaults_then_its_opt_ins_each_once() {
+        let registered = [Erc20Asset::known(TOKEN, "EXTRA", 8)];
+        let profile = ProfileAssets {
+            opted_in: vec![usdc(), TOKEN],
+            opted_out: Vec::new(),
+        };
 
-        let symbols: Vec<String> = profile_erc20s(&wallet, &profile, MAINNET)
-            .await
+        let symbols: Vec<String> = profile_erc20s(&registered, &profile, MAINNET)
             .unwrap()
             .into_iter()
             .map(|asset| asset.symbol)
@@ -613,60 +602,45 @@ mod tests {
         assert_eq!(symbols, ["USDC", "USDT", "DAI", "WBTC", "WETH", "EXTRA"]);
     }
 
-    #[tokio::test]
-    async fn opting_out_of_a_default_hides_it_until_it_is_opted_back_in() {
-        let (wallet, profile) = (MemoryDatabase::new(), MemoryDatabase::new());
+    #[test]
+    fn opting_out_of_a_default_hides_it_until_it_is_opted_back_in() {
+        let (mut registered, mut profile) = (Vec::new(), ProfileAssets::default());
         let dai = default_erc20s(MAINNET)
             .into_iter()
             .find(|asset| asset.symbol == "DAI")
-            .unwrap()
-            .address;
+            .unwrap();
 
-        opt_out(&wallet, &profile, MAINNET, dai).await.unwrap();
-        let hidden: Vec<String> = profile_erc20s(&wallet, &profile, MAINNET)
-            .await
+        opt_out(&registered, &mut profile, MAINNET, dai.address).unwrap();
+        let hidden: Vec<String> = profile_erc20s(&registered, &profile, MAINNET)
             .unwrap()
             .into_iter()
             .map(|asset| asset.symbol)
             .collect();
         assert!(!hidden.iter().any(|symbol| symbol == "DAI"));
-        assert_eq!(profile.get_opted_out().await.unwrap(), vec![dai]);
+        assert_eq!(profile.opted_out, vec![dai.address]);
 
-        opt_in(
-            &wallet,
-            &profile,
-            mocked_provider(&Asserter::new()).as_ref(),
-            MAINNET,
-            dai,
-        )
-        .await
-        .unwrap();
-        let shown: Vec<String> = profile_erc20s(&wallet, &profile, MAINNET)
-            .await
+        opt_in(&mut registered, &mut profile, MAINNET, dai);
+        let shown: Vec<String> = profile_erc20s(&registered, &profile, MAINNET)
             .unwrap()
             .into_iter()
             .map(|asset| asset.symbol)
             .collect();
         assert!(shown.iter().any(|symbol| symbol == "DAI"));
-        assert!(profile.get_opted_out().await.unwrap().is_empty());
+        assert!(profile.opted_out.is_empty());
     }
 
-    #[tokio::test]
-    async fn opting_out_of_an_extra_token_removes_it_from_opted_in() {
-        let (wallet, profile) = (MemoryDatabase::new(), MemoryDatabase::new());
-        let extra = Erc20Asset::known(TOKEN, "EXTRA", 8);
-        wallet
-            .put_erc20s(std::slice::from_ref(&extra))
-            .await
-            .unwrap();
-        profile.put_opted_in(&[TOKEN]).await.unwrap();
+    #[test]
+    fn opting_out_of_an_extra_token_removes_it_from_opted_in() {
+        let registered = [Erc20Asset::known(TOKEN, "EXTRA", 8)];
+        let mut profile = ProfileAssets {
+            opted_in: vec![TOKEN],
+            opted_out: Vec::new(),
+        };
 
-        opt_out(&wallet, &profile, MAINNET, TOKEN).await.unwrap();
+        opt_out(&registered, &mut profile, MAINNET, TOKEN).unwrap();
 
-        assert!(profile.get_opted_in().await.unwrap().is_empty());
-        assert!(profile.get_opted_out().await.unwrap().is_empty());
-        let symbols: Vec<String> = profile_erc20s(&wallet, &profile, MAINNET)
-            .await
+        assert_eq!(profile, ProfileAssets::default());
+        let symbols: Vec<String> = profile_erc20s(&registered, &profile, MAINNET)
             .unwrap()
             .into_iter()
             .map(|asset| asset.symbol)
@@ -674,10 +648,9 @@ mod tests {
         assert!(!symbols.iter().any(|symbol| symbol == "EXTRA"));
     }
 
-    #[tokio::test]
-    async fn opting_out_of_an_untracked_token_is_refused() {
-        let (wallet, profile) = (MemoryDatabase::new(), MemoryDatabase::new());
-        let result = opt_out(&wallet, &profile, MAINNET, TOKEN).await;
+    #[test]
+    fn opting_out_of_an_untracked_token_is_refused() {
+        let result = opt_out(&[], &mut ProfileAssets::default(), MAINNET, TOKEN);
         assert!(matches!(result, Err(AssetError::NotTracked(TOKEN))));
     }
 }

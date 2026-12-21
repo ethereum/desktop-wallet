@@ -19,7 +19,7 @@ use edw_core::{
     },
     signer::Signer,
     stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
-    vault::address::db::DerivedAddress,
+    vault::address::DerivedAddress,
 };
 use serde::Serialize;
 

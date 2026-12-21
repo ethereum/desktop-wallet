@@ -115,7 +115,7 @@ impl UnlockArgs {
         let network = self.network;
         let existed = data_dir.has_instance(network);
         let sessions = SessionFile::runtime();
-        let previous = sessions.load_if_present().await;
+        let previous = sessions.load_if_present();
         let previous_network = previous.as_ref().map(|s| s.network);
 
         let password = password(&data_dir, network, global.input()).await?;
@@ -129,11 +129,11 @@ impl UnlockArgs {
             network,
             password,
         };
-        let session_error = match sessions.store(&session).await {
+        let session_error = match sessions.store(&session) {
             Ok(()) => None,
             Err(error) => {
                 if let Some(previous) = previous_network
-                    && let Err(clear_error) = sessions.clear().await
+                    && let Err(clear_error) = sessions.clear()
                 {
                     return Err(clear_error.context(format!(
                         "password accepted, but no session could be held, and the session for {previous} could not be removed, so it is still unlocked"
@@ -160,9 +160,9 @@ impl UnlockArgs {
     }
 }
 
-pub async fn run_lock(global: &GlobalArgs) -> Result<(), anyhow::Error> {
+pub fn run_lock(global: &GlobalArgs) -> Result<(), anyhow::Error> {
     LockReport {
-        was_unlocked: SessionFile::runtime().clear().await?,
+        was_unlocked: SessionFile::runtime().clear()?,
     }
     .emit(global.mode())
 }
@@ -185,7 +185,7 @@ pub async fn prompt_unlock(data_dir: &DataDir, input: Input) -> Result<Instance,
         password,
     };
     if session::can_hold()
-        && let Err(error) = SessionFile::runtime().store(&session).await
+        && let Err(error) = SessionFile::runtime().store(&session)
     {
         eprintln!(
             "Password accepted, but a session could not be saved: {}",
@@ -247,7 +247,7 @@ async fn password(
     // Only a stale session is skipped; other open errors are left to `open_or_create`, which
     // repairs a missing network record.
     let sessions = SessionFile::runtime();
-    if let Some(session) = sessions.load_if_present().await
+    if let Some(session) = sessions.load_if_present()
         && session.network == network
         && session.data_dir == data_dir.path()
         && !matches!(sessions.open(&session).await, Ok(None))

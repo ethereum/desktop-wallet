@@ -1,18 +1,17 @@
 use std::sync::Arc;
 
-use super::{Instance, InstanceError, NETWORK_SCOPE};
-use crate::{
-    database::scoped::ScopedDatabase,
-    network::{NetworkEndpoint, RpcConfig, db::NetworkDb},
-};
+use super::{Instance, InstanceError, keys};
+use crate::network::{NetworkEndpoint, RpcConfig};
 
 impl Instance {
     pub async fn rpc_configs(&self) -> Result<Vec<RpcConfig>, InstanceError> {
-        Ok(self.network_db().get_rpc_configs().await?)
+        let mut tx = self.store.begin_read().await?;
+        Ok(tx.get(&keys::RPC_CONFIGS).await?.unwrap_or_default())
     }
 
     pub async fn active_rpc_config_name(&self) -> Result<Option<String>, InstanceError> {
-        Ok(self.network_db().get_active_rpc_config().await?)
+        let mut tx = self.store.begin_read().await?;
+        Ok(tx.get(&keys::ACTIVE_RPC_CONFIG).await?)
     }
 
     /// Adds an RPC config, and makes it active when none is.
@@ -20,26 +19,29 @@ impl Instance {
         if config.name.is_empty() {
             return Err(InstanceError::EmptyRpcConfigName);
         }
-        let mut configs = self.rpc_configs().await?;
+        let mut tx = self.store.begin_write().await?;
+        let mut configs = tx.get(&keys::RPC_CONFIGS).await?.unwrap_or_default();
         if configs.iter().any(|existing| existing.name == config.name) {
             return Err(InstanceError::DuplicateRpcConfig(config.name));
         }
 
-        let records = self.network_db();
-        if records.get_active_rpc_config().await?.is_none() {
-            records.put_active_rpc_config(&config.name).await?;
+        if tx.get(&keys::ACTIVE_RPC_CONFIG).await?.is_none() {
+            tx.set(&keys::ACTIVE_RPC_CONFIG, &config.name)?;
         }
         configs.push(config);
-        records.put_rpc_configs(&configs).await?;
+        tx.set(&keys::RPC_CONFIGS, &configs)?;
+        tx.commit().await?;
         Ok(())
     }
 
     pub async fn use_rpc_config(&self, name: &str) -> Result<(), InstanceError> {
-        let configs = self.rpc_configs().await?;
+        let mut tx = self.store.begin_write().await?;
+        let configs = tx.get(&keys::RPC_CONFIGS).await?.unwrap_or_default();
         if !configs.iter().any(|config| config.name == name) {
             return Err(InstanceError::UnknownRpcConfig(name.to_string()));
         }
-        self.network_db().put_active_rpc_config(name).await?;
+        tx.set(&keys::ACTIVE_RPC_CONFIG, &name.to_string())?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -88,10 +90,6 @@ impl Instance {
             .unwrap_or(0);
         Ok(configs.swap_remove(index))
     }
-
-    pub(super) fn network_db(&self) -> ScopedDatabase {
-        ScopedDatabase::new(self.store.clone(), NETWORK_SCOPE)
-    }
 }
 
 #[cfg(test)]
@@ -101,7 +99,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_mainnet_instance_starts_with_publicnode_when_asked() {
-        let instance = super::super::Instance::in_memory(NetworkId(1));
+        let instance = super::super::Instance::in_memory(NetworkId(1)).await;
         instance.install_default_rpc_config().await.unwrap();
         assert_eq!(
             instance.active_rpc_config_name().await.unwrap().as_deref(),
@@ -111,7 +109,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_local_instance_starts_with_no_rpc_config() {
-        let instance = super::super::Instance::in_memory(NetworkId(31_337));
+        let instance = super::super::Instance::in_memory(NetworkId(31_337)).await;
         instance.install_default_rpc_config().await.unwrap();
         assert!(instance.rpc_configs().await.unwrap().is_empty());
     }
