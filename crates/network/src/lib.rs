@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 use std::{fmt, num::NonZeroU64, str::FromStr};
 
 pub use alloy::SimpleNetworkEndpoint;
@@ -13,6 +15,8 @@ pub mod http;
 mod logs;
 pub mod presets;
 pub mod rpc_config;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub const DEFAULT_EVENT_BLOCK_RANGE: NonZeroU64 = NonZeroU64::new(500).expect("non-zero");
 

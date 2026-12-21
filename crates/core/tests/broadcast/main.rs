@@ -7,9 +7,9 @@ use alloy_signer::k256::ecdsa::SigningKey;
 use edw_core::{
     broadcast::{prepare_call, submit_prepared},
     call::Call,
-    network::SimpleNetworkEndpoint,
     signer::simple::SimpleSigner,
 };
+use edw_network::SimpleNetworkEndpoint;
 
 const RECIPIENT: Address = Address::repeat_byte(0x42);
 const PRICED_ONLY: Address = Address::repeat_byte(0x43);

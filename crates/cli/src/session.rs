@@ -10,8 +10,8 @@ use anyhow::Context;
 use edw_core::{
     fs::create_private_dir,
     instance::{DataDir, Instance, InstanceError},
-    network::NetworkId,
 };
+use edw_network::NetworkId;
 use edw_store::{KeystoreError, StoreError};
 use zeroize::Zeroizing;
 

@@ -1,9 +1,9 @@
+use edw_network::{Network, RpcConfig};
 use edw_store::Key;
 
 use crate::{
     asset::{Erc20Asset, ProfileAssets},
     keyring::Keyring,
-    network::{Network, RpcConfig},
     profile::{ProfileIndex, ProfileRecord},
     vault::{VaultRecord, address::DerivedAddress},
 };

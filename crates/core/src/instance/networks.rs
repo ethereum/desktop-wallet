@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use edw_network::{NetworkEndpoint, RpcConfig};
+
 use super::{Instance, InstanceError, keys};
-use crate::network::{NetworkEndpoint, RpcConfig};
 
 impl Instance {
     pub async fn rpc_configs(&self) -> Result<Vec<RpcConfig>, InstanceError> {
@@ -95,7 +96,7 @@ impl Instance {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use crate::network::NetworkId;
+    use edw_network::NetworkId;
 
     #[tokio::test]
     async fn a_mainnet_instance_starts_with_publicnode_when_asked() {

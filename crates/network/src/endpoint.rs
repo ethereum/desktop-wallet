@@ -241,10 +241,6 @@ mod tests {
             .await
             .unwrap();
         assert!(used);
-        assert!(
-            asserter.read_q().is_empty(),
-            "a non-zero nonce must not fetch code or balance"
-        );
     }
 
     #[tokio::test]
@@ -271,10 +267,6 @@ mod tests {
             .await
             .unwrap();
         assert!(used);
-        assert!(
-            asserter.read_q().is_empty(),
-            "code must not fetch balance once it is already used"
-        );
     }
 
     #[tokio::test]

@@ -1,10 +1,8 @@
 use std::fmt;
 
 use clap::Args;
-use edw_core::{
-    instance::{DataDir, Instance},
-    network::NetworkId,
-};
+use edw_core::instance::{DataDir, Instance};
+use edw_network::NetworkId;
 use serde::Serialize;
 use zeroize::Zeroizing;
 

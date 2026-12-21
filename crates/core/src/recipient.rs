@@ -16,9 +16,8 @@ use alloy_primitives::{
     hex::{decode, encode},
 };
 use alloy_provider::{CcipReadClient, CcipReadGateway, CcipReadGatewayError, CcipReadRequest};
+use edw_network::NetworkEndpoint;
 use kohaku_stealth::scheme3::{MetaAddress, SchemeId3, StealthScheme};
-
-use crate::network::NetworkEndpoint;
 
 pub const META_ADDRESS_PREFIX: &str = "st:eth:0x";
 
@@ -65,7 +64,7 @@ pub enum RecipientError {
     #[error("this endpoint cannot resolve ENS names")]
     NoProvider,
     #[error("checking for ENS: {0}")]
-    Network(#[from] crate::network::NetworkEndpointError),
+    Network(#[from] edw_network::NetworkEndpointError),
     #[error("resolving {name}: {source}")]
     Ens { name: String, source: Box<EnsError> },
     #[error("`{0}` could not be decoded")]
@@ -337,7 +336,7 @@ mod tests {
         let asserter = alloy_transport::mock::Asserter::new();
         asserter.push_success(&Bytes::new());
         let resolved = Recipient::Name("vitalik.eth".to_string())
-            .resolve(crate::test_support::mocked_provider(&asserter).as_ref())
+            .resolve(edw_network::test_support::mocked_provider(&asserter).as_ref())
             .await;
         assert!(matches!(resolved, Err(RecipientError::NoEns)));
     }

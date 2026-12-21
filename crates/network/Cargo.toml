@@ -1,0 +1,25 @@
+[package]
+name = "edw-network"
+version = "0.0.1"
+edition = "2024"
+
+[features]
+test-support = []
+
+[dependencies]
+alloy-consensus.workspace = true
+alloy-eips.workspace = true
+alloy-network.workspace = true
+alloy-primitives.workspace = true
+alloy-provider.workspace = true
+alloy-rpc-types-eth.workspace = true
+alloy-transport.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+serde = { workspace = true, features = ["derive"] }
+strum.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

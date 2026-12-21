@@ -1,9 +1,10 @@
 use std::future::Future;
 
 use alloy_primitives::Address;
+use edw_network::NetworkEndpoint;
 
 use super::{Instance, InstanceError, keys};
-use crate::{mnemonic::Mnemonic, network::NetworkEndpoint, profile::ProfileRecord};
+use crate::{mnemonic::Mnemonic, profile::ProfileRecord};
 
 const MAX_INDEX: u32 = 1000;
 
@@ -95,9 +96,9 @@ impl Instance {
 mod tests {
     use alloy_primitives::{Bytes, U64, U256};
     use alloy_transport::mock::Asserter;
+    use edw_network::{NetworkId, test_support::mocked_provider};
 
     use super::*;
-    use crate::{network::NetworkId, test_support::mocked_provider};
 
     #[tokio::test]
     async fn the_fresh_address_is_the_first_source_address_without_activity() {

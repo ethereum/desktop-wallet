@@ -3,11 +3,11 @@ use std::sync::Arc;
 use alloy_primitives::{Address, Bytes, U256};
 use alloy_rpc_types_eth::SignedAuthorization;
 use alloy_sol_types::SolCall;
+use edw_network::NetworkEndpointError;
 
 use crate::{
     asset::{self, AssetError, Erc20},
     delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError},
-    network::endpoint::NetworkEndpointError,
     prelude::*,
     signer::Signer,
     vault::{Balance, Visibility},

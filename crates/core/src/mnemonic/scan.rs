@@ -1,9 +1,9 @@
 use std::future::Future;
 
 use alloy_primitives::Address;
+use edw_network::NetworkEndpoint;
 
 use super::{Mnemonic, MnemonicError};
-use crate::network::NetworkEndpoint;
 
 const BATCH_SIZE: u32 = 10;
 const MAX_INDEX: u32 = 1000;
@@ -100,9 +100,9 @@ mod tests {
 
     use alloy_primitives::{Bytes, U64, U256, address};
     use alloy_transport::mock::Asserter;
+    use edw_network::test_support::mocked_provider;
 
     use super::*;
-    use crate::test_support::mocked_provider;
 
     const FIXTURE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 

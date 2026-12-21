@@ -6,10 +6,10 @@ use edw_core::{
     asset::{AssetId, NATIVE_DECIMALS, format_amount},
     balance::{self, AssetTotals, VaultBalances},
     instance::{Instance, InstanceError},
-    network::NetworkEndpoint,
     profile::ProfileRecord,
     vault::{Balance, Vault, VaultRecord, Visibility},
 };
+use edw_network::NetworkEndpoint;
 use serde::Serialize;
 
 use crate::{

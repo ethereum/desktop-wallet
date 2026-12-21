@@ -1,4 +1,5 @@
 use alloy_primitives::Address;
+use edw_network::NetworkEndpoint;
 use zeroize::Zeroizing;
 
 use super::{Instance, InstanceError, keys};
@@ -7,7 +8,6 @@ use crate::{
     external_signer::{ExternalSigner, ExternalSignerRecord},
     keyring::Keyring,
     mnemonic::{Mnemonic, MnemonicRecord, scan::EoaScan},
-    network::NetworkEndpoint,
     profile::{ProfileIndex, ProfileRecord},
 };
 
@@ -245,8 +245,10 @@ impl Instance {
 
 #[cfg(test)]
 mod tests {
+    use edw_network::NetworkId;
+
     use super::*;
-    use crate::{mnemonic::MnemonicError, network::NetworkId, profile::ProfileError};
+    use crate::{mnemonic::MnemonicError, profile::ProfileError};
 
     const FIXTURE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const SECOND_FIXTURE: &str =

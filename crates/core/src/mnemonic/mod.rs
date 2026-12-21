@@ -51,7 +51,7 @@ pub enum MnemonicError {
     #[error("EOA scan exceeded {0} addresses without an unused gap")]
     ScanLimit(u32),
     #[error("network error: {0}")]
-    Network(#[from] crate::network::endpoint::NetworkEndpointError),
+    Network(#[from] edw_network::endpoint::NetworkEndpointError),
     #[error("stealth scheme error: {0}")]
     StealthScheme(#[from] StealthSchemeError),
 }

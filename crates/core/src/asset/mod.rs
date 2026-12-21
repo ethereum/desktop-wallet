@@ -12,12 +12,10 @@ use alloy_primitives::{
 };
 use alloy_rpc_types_eth::TransactionRequest;
 use alloy_sol_types::{SolCall, sol};
+use edw_network::{NetworkEndpoint, NetworkEndpointError, NetworkId};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    call::Call,
-    network::{NetworkEndpoint, NetworkId, endpoint::NetworkEndpointError},
-};
+use crate::call::Call;
 
 sol!(
     contract Erc20 {
@@ -400,9 +398,9 @@ mod tests {
     use alloy_primitives::{B256, Bytes};
     use alloy_sol_types::SolValue;
     use alloy_transport::mock::Asserter;
+    use edw_network::test_support::mocked_provider;
 
     use super::*;
-    use crate::test_support::mocked_provider;
 
     const MAINNET: NetworkId = NetworkId(1);
     const TOKEN: Address = address!("0x1111111111111111111111111111111111111111");

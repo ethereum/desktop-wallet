@@ -3,7 +3,7 @@ use reqwest::Url;
 use super::endpoint::NetworkEndpointError;
 
 /// An http or https URL, trimmed. Any other scheme is rejected.
-pub(crate) fn parse_http_url(url: &str) -> Result<Url, NetworkEndpointError> {
+pub fn parse_http_url(url: &str) -> Result<Url, NetworkEndpointError> {
     let url = url.trim();
     url.parse::<Url>()
         .ok()

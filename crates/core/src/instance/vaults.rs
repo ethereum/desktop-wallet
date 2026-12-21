@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use alloy_primitives::Address;
+use edw_network::NetworkEndpoint;
 use edw_store::WriteTx;
 use futures::future::join_all;
 
 use super::{Instance, InstanceError, keys};
 use crate::{
     mnemonic::scan::EoaScan,
-    network::NetworkEndpoint,
     profile::ProfileRecord,
     vault::{
         Vault, VaultRecord,
@@ -179,10 +179,10 @@ async fn stored_indices(
 mod tests {
     use alloy_primitives::Address;
     use alloy_transport::mock::Asserter;
+    use edw_network::{NetworkId, test_support::mocked_provider};
     use zeroize::Zeroizing;
 
     use super::*;
-    use crate::{network::NetworkId, test_support::mocked_provider};
 
     const FIXTURE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 

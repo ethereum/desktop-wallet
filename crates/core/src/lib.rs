@@ -10,7 +10,6 @@ pub mod fs;
 pub mod instance;
 pub mod keyring;
 pub mod mnemonic;
-pub mod network;
 pub mod prelude;
 pub mod profile;
 pub mod recipient;

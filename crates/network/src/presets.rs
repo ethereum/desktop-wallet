@@ -1,6 +1,6 @@
 use strum::{Display, EnumIter, EnumString, IntoEnumIterator};
 
-use crate::network::{Network, NetworkId};
+use crate::{Network, NetworkId};
 
 /// A network known by name. Mainnet and Sepolia start on a public RPC; any other network waits
 /// for one the user adds.

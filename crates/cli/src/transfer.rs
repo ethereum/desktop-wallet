@@ -11,7 +11,6 @@ use edw_core::{
     call::Call,
     external_signer::ExternalSignerRecord,
     instance::Instance,
-    network::NetworkEndpoint,
     profile::ProfileRecord,
     recipient::{
         META_ADDRESS_PREFIX, Recipient, RecipientError, ResolvedRecipient,
@@ -21,6 +20,7 @@ use edw_core::{
     stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
     vault::address::DerivedAddress,
 };
+use edw_network::NetworkEndpoint;
 use serde::Serialize;
 
 use crate::{

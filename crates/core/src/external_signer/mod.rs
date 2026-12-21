@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use alloy_primitives::Address;
+use edw_network::NetworkEndpoint;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     mnemonic::scan::EoaScan,
-    network::NetworkEndpoint,
     signer::{
         Signer,
         ledger::{LedgerAccountError, LedgerDevice},

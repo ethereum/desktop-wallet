@@ -2586,6 +2586,7 @@ dependencies = [
  "clap",
  "clap-verbosity-flag",
  "edw-core",
+ "edw-network",
  "edw-store",
  "libc",
  "rpassword",
@@ -2619,6 +2620,7 @@ dependencies = [
  "async-trait",
  "bip32",
  "bip39",
+ "edw-network",
  "edw-store",
  "edw-store-redb",
  "futures",
@@ -2629,7 +2631,6 @@ dependencies = [
  "reqwest 0.13.5",
  "serde",
  "serde_json",
- "strum",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2649,6 +2650,25 @@ dependencies = [
  "async-trait",
  "edw-primitives",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "edw-network"
+version = "0.0.1"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-network",
+ "alloy-primitives",
+ "alloy-provider",
+ "alloy-rpc-types-eth",
+ "alloy-transport",
+ "async-trait",
+ "reqwest 0.13.5",
+ "serde",
+ "strum",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

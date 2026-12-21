@@ -4,11 +4,7 @@ use alloy_rpc_types_eth::Filter;
 
 /// `filter`, bounded to each span of at most `span` blocks across `blocks`, in ascending order.
 /// An empty range, which includes an inverted one, yields none.
-pub(super) fn span_filters(
-    filter: &Filter,
-    blocks: RangeInclusive<u64>,
-    span: NonZeroU64,
-) -> Vec<Filter> {
+pub fn span_filters(filter: &Filter, blocks: RangeInclusive<u64>, span: NonZeroU64) -> Vec<Filter> {
     if blocks.is_empty() {
         return Vec::new();
     }
@@ -98,6 +94,7 @@ mod tests {
     async fn a_failing_span_aborts_the_whole_range() {
         let asserter = Asserter::new();
         asserter.push_success(&vec![log_at(10)]);
+        asserter.push_failure_msg("span refused");
 
         let result = mocked_provider(&asserter)
             .logs_in_range(&Filter::new(), 0..=999, SPAN_500)
@@ -105,7 +102,7 @@ mod tests {
 
         assert!(
             result.is_err(),
-            "the second span has no queued answer, so the range is incomplete",
+            "the second span failed, so the range is incomplete",
         );
     }
 }
