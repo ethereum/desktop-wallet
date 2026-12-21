@@ -7,6 +7,7 @@ use alloy_primitives::{Address, TxHash, U256};
 use alloy_rpc_types_eth::{TransactionReceipt, TransactionRequest};
 use alloy_transport::TransportError;
 use edw_network::NetworkEndpointError;
+use edw_signer::{EcdsaSigner, SignerError};
 use kohaku_userop_kit::{
     UserOperationRequest,
     bundler::{Bundler, PrepareUserOperationError},
@@ -17,7 +18,6 @@ use crate::{
     bundler::{BundlerList, BundlerListError, Url},
     delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate},
     prelude::*,
-    signer::{Signer, SignerError},
     user_operation,
 };
 
@@ -144,7 +144,7 @@ pub async fn prepare_call(
 /// transaction, it is not mined in time, or it reverts.
 pub async fn submit_prepared(
     endpoint: &dyn NetworkEndpoint,
-    signer: Arc<dyn Signer>,
+    signer: Arc<dyn EcdsaSigner>,
     prepared: PreparedTransaction,
 ) -> Result<IncludedTransaction, BroadcastError> {
     let from = prepared.request.from.unwrap_or_default();
@@ -173,8 +173,8 @@ pub async fn submit_prepared(
 /// Returns an error if authorization, submission, or inclusion fails.
 pub async fn submit_batch(
     endpoint: &dyn NetworkEndpoint,
-    context: Arc<dyn Signer>,
-    payer: Arc<dyn Signer>,
+    context: Arc<dyn EcdsaSigner>,
+    payer: Arc<dyn EcdsaSigner>,
     calls: &[Call],
 ) -> Result<TxHash, BroadcastError> {
     let network_id = endpoint.network_id().await?;
@@ -214,7 +214,7 @@ pub async fn submit_batch(
 
 async fn authorize_self(
     endpoint: &dyn NetworkEndpoint,
-    signer: &Arc<dyn Signer>,
+    signer: &Arc<dyn EcdsaSigner>,
 ) -> Result<(), BroadcastError> {
     let nonce = endpoint.transaction_count(signer.address()).await? + 1;
     let auth = SimpleDelegate::authorize_implementation(
@@ -234,7 +234,7 @@ async fn authorize_self(
 
 async fn send(
     endpoint: &dyn NetworkEndpoint,
-    signer: &Arc<dyn Signer>,
+    signer: &Arc<dyn EcdsaSigner>,
     tx: TransactionRequest,
 ) -> Result<TxHash, BroadcastError> {
     let filled = endpoint.fill_transaction(tx, signer.address()).await?;
@@ -243,7 +243,7 @@ async fn send(
 
 async fn send_filled(
     endpoint: &dyn NetworkEndpoint,
-    signer: &Arc<dyn Signer>,
+    signer: &Arc<dyn EcdsaSigner>,
     filled: TransactionRequest,
 ) -> Result<TxHash, BroadcastError> {
     let wallet = EthereumWallet::new(Arc::clone(signer));
@@ -274,7 +274,8 @@ async fn wait_mined(
 /// Sends `calls` as one user operation from `signer`'s account.
 ///
 /// The account pays gas from its own balance. The operation carries an EIP-7702 authorization
-/// for the Simple7702 account when that delegation is not already installed.
+/// for `delegate`, a `Simple7702Account` deployment `signer` can authorize, when the account is
+/// not already delegated to one.
 /// `bundler_urls` are tried in order; pass the wallet's configured bundler URLs.
 ///
 /// # Errors
@@ -282,7 +283,8 @@ async fn wait_mined(
 /// configured, the bundler rejects the operation, or the included operation reverts.
 pub async fn submit_user_operation(
     endpoint: &dyn NetworkEndpoint,
-    signer: &dyn Signer,
+    signer: &dyn EcdsaSigner,
+    delegate: Address,
     calls: &[Call],
     bundler_urls: &[Url],
 ) -> Result<SubmittedUserOperation, BroadcastError> {
@@ -295,7 +297,7 @@ pub async fn submit_user_operation(
     let chain_id = endpoint.network_id().await?;
     let owner = signer.address();
     let current = endpoint.delegation_of(owner).await?;
-    let implementation = user_operation::implementation(current, signer);
+    let implementation = user_operation::implementation(current, delegate);
     let account = Simple7702Account::new(provider, owner, implementation, chain_id).redelegate();
     let user_calls = calls
         .iter()
@@ -336,45 +338,23 @@ pub async fn submit_user_operation(
 
 #[cfg(test)]
 mod tests {
-    use alloy_consensus::SignableTransaction;
-    use alloy_dyn_abi::TypedData;
-    use alloy_eips::eip7702::Authorization;
-    use alloy_primitives::Signature;
+    use alloy_primitives::{B256, Signature};
     use alloy_signer::k256::ecdsa::SigningKey;
     use alloy_transport::mock::Asserter;
     use edw_network::test_support::mocked_provider;
+    use edw_signer_private_key::PrivateKeySigner;
 
     use super::*;
-    use crate::signer::simple::SimpleSigner;
 
     struct DecliningSigner;
 
     #[async_trait::async_trait]
-    impl Signer for DecliningSigner {
-        fn tag(&self) -> &'static str {
-            "declining"
-        }
-
+    impl EcdsaSigner for DecliningSigner {
         fn address(&self) -> Address {
             Address::repeat_byte(0x11)
         }
 
-        async fn personal_sign(&self, _: &[u8]) -> Result<Signature, SignerError> {
-            Err(SignerError::Rejected)
-        }
-
-        async fn sign_typed_data(&self, _: &TypedData) -> Result<Signature, SignerError> {
-            Err(SignerError::Rejected)
-        }
-
-        async fn sign_transaction(
-            &self,
-            _: &mut dyn SignableTransaction<Signature>,
-        ) -> Result<Signature, SignerError> {
-            Err(SignerError::Rejected)
-        }
-
-        async fn sign_authorization(&self, _: &Authorization) -> Result<Signature, SignerError> {
+        async fn sign_hash(&self, _: &B256) -> Result<Signature, SignerError> {
             Err(SignerError::Rejected)
         }
     }
@@ -387,7 +367,7 @@ mod tests {
         };
         let refused = submit_prepared(
             mocked_provider(&Asserter::new()).as_ref(),
-            Arc::new(SimpleSigner::from_key(key)),
+            Arc::new(PrivateKeySigner::from_signing_key(key)),
             prepared,
         )
         .await;

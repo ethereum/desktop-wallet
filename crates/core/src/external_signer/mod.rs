@@ -2,15 +2,11 @@ use std::sync::Arc;
 
 use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;
+use edw_signer::EcdsaSigner;
+use edw_signer_ledger::{LedgerAccountError, LedgerDevice};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    mnemonic::scan::EoaScan,
-    signer::{
-        Signer,
-        ledger::{LedgerAccountError, LedgerDevice},
-    },
-};
+use crate::mnemonic::{MnemonicError, scan::EoaScan};
 
 mod ledger;
 
@@ -30,7 +26,7 @@ pub trait SeedDevice: Send + Sync {
         &self,
         address_index: u32,
         profile_index: u32,
-    ) -> Result<Arc<dyn Signer>, ExternalSignerError>;
+    ) -> Result<Arc<dyn EcdsaSigner>, ExternalSignerError>;
 
     /// Reads standard address `address_index` of `profile_index`, without a prompt on the device.
     async fn standard_address(
@@ -71,6 +67,8 @@ pub enum ExternalSignerDevice {
 pub enum ExternalSignerError {
     #[error(transparent)]
     Ledger(#[from] LedgerAccountError),
+    #[error(transparent)]
+    Scan(#[from] MnemonicError),
 }
 
 impl ExternalSigner {

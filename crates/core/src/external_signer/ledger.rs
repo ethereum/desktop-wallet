@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;
+use edw_signer::EcdsaSigner;
+use edw_signer_ledger::LedgerDevice;
 
 use super::{ExternalSignerError, SeedDevice};
-use crate::{
-    mnemonic::scan::EoaScan,
-    signer::{Signer, ledger::LedgerDevice},
+use crate::mnemonic::{
+    MnemonicError,
+    scan::{EoaScan, scan_with},
 };
 
 #[async_trait::async_trait]
@@ -15,9 +17,9 @@ impl SeedDevice for LedgerDevice {
         &self,
         address_index: u32,
         profile_index: u32,
-    ) -> Result<Arc<dyn Signer>, ExternalSignerError> {
+    ) -> Result<Arc<dyn EcdsaSigner>, ExternalSignerError> {
         Ok(Arc::new(
-            self.ledger_account(address_index, profile_index).await?,
+            LedgerDevice::account(self, address_index, profile_index).await?,
         ))
     }
 
@@ -34,6 +36,15 @@ impl SeedDevice for LedgerDevice {
         profile_index: u32,
         endpoint: &dyn NetworkEndpoint,
     ) -> Result<EoaScan, ExternalSignerError> {
-        Ok(self.scan(profile_index, endpoint).await?)
+        scan_with(
+            |address_index| self.standard_address(address_index, profile_index),
+            |address| async move {
+                Ok(endpoint
+                    .has_activity(address)
+                    .await
+                    .map_err(MnemonicError::from)?)
+            },
+        )
+        .await
     }
 }

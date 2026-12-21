@@ -13,9 +13,9 @@ use edw_core::{
     instance::{Instance, InstanceError},
     mnemonic::{MnemonicError, scan::EoaScan},
     profile::ProfileRecord,
-    signer::ledger::LedgerDevice,
 };
 use edw_network::NetworkEndpoint;
+use edw_signer_ledger::LedgerDevice;
 use serde::Serialize;
 use zeroize::Zeroizing;
 

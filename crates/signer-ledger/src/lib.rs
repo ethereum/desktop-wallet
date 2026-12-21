@@ -17,19 +17,9 @@ use alloy_signer_ledger::{
         transports::{Ledger, LedgerAsync, native::NativeTransportError},
     },
 };
-use edw_network::NetworkEndpoint;
+use edw_signer::{EcdsaSigner, SignerError};
 use futures::lock::Mutex;
 use tokio::sync::OnceCell;
-
-use crate::{
-    mnemonic::{
-        MnemonicError,
-        scan::{EoaScan, scan_with},
-    },
-    signer::{Signer, SignerError},
-};
-
-pub const LEDGER_SIGNER_TAG: &str = "ledger-signer";
 
 /// The only EIP-7702 delegate EDW Signer signs for, a `Simple7702Account`.
 pub const LEDGER_7702_DELEGATE: Address = address!("0x4Cd241E8d1510e30b2076397afc7508Ae59C66c9");
@@ -48,7 +38,7 @@ pub struct LedgerDevice {
     reader: Arc<OnceCell<LedgerSigner>>,
 }
 
-/// A [`Signer`] for one standard address on a connected Ledger.
+/// An [`EcdsaSigner`] for one standard address on a connected Ledger.
 pub struct LedgerAccount {
     signer: LedgerSigner,
     requests: Requests,
@@ -78,8 +68,6 @@ pub enum LedgerAccountError {
     WrongDevice,
     #[error("derivation index {0} is too large; it must be below 2^31")]
     Index(u32),
-    #[error(transparent)]
-    Scan(#[from] MnemonicError),
 }
 
 impl LedgerDevice {
@@ -97,7 +85,8 @@ impl LedgerDevice {
         })
     }
 
-    pub(crate) async fn ledger_account(
+    /// The signer for standard address `address_index` of `profile_index`.
+    pub async fn account(
         &self,
         address_index: u32,
         profile_index: u32,
@@ -120,7 +109,8 @@ impl LedgerDevice {
         Ok(AlloySigner::address(self.reader().await?))
     }
 
-    pub(crate) async fn read_address(
+    /// Reads standard address `address_index` of `profile_index`, without a prompt on the device.
+    pub async fn read_address(
         &self,
         address_index: u32,
         profile_index: u32,
@@ -130,23 +120,6 @@ impl LedgerDevice {
             .await?
             .get_address_with_path(&standard_path(address_index, profile_index)?)
             .await?)
-    }
-
-    pub(crate) async fn scan(
-        &self,
-        profile_index: u32,
-        endpoint: &dyn NetworkEndpoint,
-    ) -> Result<EoaScan, LedgerAccountError> {
-        scan_with(
-            |address_index| self.read_address(address_index, profile_index),
-            |address| async move {
-                Ok(endpoint
-                    .has_activity(address)
-                    .await
-                    .map_err(MnemonicError::from)?)
-            },
-        )
-        .await
     }
 
     async fn reader(&self) -> Result<&LedgerSigner, LedgerAccountError> {
@@ -161,13 +134,13 @@ impl LedgerDevice {
 }
 
 #[async_trait::async_trait]
-impl Signer for LedgerAccount {
-    fn tag(&self) -> &'static str {
-        LEDGER_SIGNER_TAG
-    }
-
+impl EcdsaSigner for LedgerAccount {
     fn address(&self) -> Address {
         AlloySigner::address(&self.signer)
+    }
+
+    async fn sign_hash(&self, _hash: &B256) -> Result<Signature, SignerError> {
+        Err(SignerError::Unsupported)
     }
 
     async fn personal_sign(&self, message: &[u8]) -> Result<Signature, SignerError> {

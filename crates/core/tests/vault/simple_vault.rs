@@ -9,11 +9,11 @@ use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::sol;
 use edw_core::{
     executor::{Executor, simple::SimpleExecutor},
-    signer::{Signer, simple::SimpleSigner},
     vault::{Vault, simple::SimpleVault},
 };
 use edw_network::{NetworkEndpoint, SimpleNetworkEndpoint};
 use edw_primitives::AssetId;
+use edw_signer::EcdsaSigner;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -55,8 +55,10 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
         "Deployed SimpleDelegate contract at: {:?}",
         implementation_addr
     );
-    let executor_signer: Arc<dyn Signer> =
-        Arc::new(SimpleSigner::from_key(executor_signer.credential().clone()));
+    let executor_signer: Arc<dyn EcdsaSigner> =
+        Arc::new(edw_signer_private_key::PrivateKeySigner::from_signing_key(
+            executor_signer.credential().clone(),
+        ));
     let executor = SimpleExecutor::new_with_implementation(
         executor_signer,
         implementation_addr,
@@ -64,8 +66,10 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     info!("Created SimpleExecutor");
-    let vault_signer: Arc<dyn Signer> =
-        Arc::new(SimpleSigner::from_key(vault_signer.credential().clone()));
+    let vault_signer: Arc<dyn EcdsaSigner> =
+        Arc::new(edw_signer_private_key::PrivateKeySigner::from_signing_key(
+            vault_signer.credential().clone(),
+        ));
     let auth = SimpleVault::authorize_implementation(
         vault_signer.as_ref(),
         implementation_addr,

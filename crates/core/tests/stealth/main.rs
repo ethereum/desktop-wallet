@@ -5,11 +5,12 @@ use alloy_provider::Provider;
 use edw_core::{
     broadcast::{prepare_call, submit_prepared, submit_user_operation},
     mnemonic::Mnemonic,
-    signer::simple::SimpleSigner,
     stealth::{announce_call, get_registered_meta_address, new_announcement, register_keys_call},
+    user_operation::SIMPLE_7702_DELEGATE,
 };
 use edw_network::SimpleNetworkEndpoint;
 use edw_primitives::Call;
+use edw_signer_private_key::PrivateKeySigner;
 use futures::TryStreamExt;
 use kohaku_fork_kit::Fork;
 use kohaku_stealth::{
@@ -45,7 +46,9 @@ async fn register_keys_call_registers_the_meta_address_against_its_sender()
 
     submit_prepared(
         &network_endpoint,
-        Arc::new(SimpleSigner::from_key(registrant.credential().clone())),
+        Arc::new(PrivateKeySigner::from_signing_key(
+            registrant.credential().clone(),
+        )),
         prepared_transaction,
     )
     .await?;
@@ -75,7 +78,7 @@ async fn announce_call_and_payment_in_one_user_operation_reach_the_recipient()
     let bundler_urls = vec![fork.alto().await?.url().as_str().parse()?];
     let secret = Mnemonic::parse(PHRASE)?.stealth_secret_scheme_3(0)?;
     let recipient = Account::from_secret(&secret)?;
-    let sender = SimpleSigner::from_key(fork.signer(1)?.credential().clone());
+    let sender = PrivateKeySigner::from_signing_key(fork.signer(1)?.credential().clone());
     let amount = U256::from(10_u64.pow(16));
     let announcement = new_announcement(recipient.meta_address())?;
     let stealth_address = Address::from(announcement.stealth_address);
@@ -84,7 +87,14 @@ async fn announce_call_and_payment_in_one_user_operation_reach_the_recipient()
         Call::new(stealth_address, Bytes::new(), amount),
     ];
 
-    submit_user_operation(&network_endpoint, &sender, &calls, &bundler_urls).await?;
+    submit_user_operation(
+        &network_endpoint,
+        &sender,
+        SIMPLE_7702_DELEGATE,
+        &calls,
+        &bundler_urls,
+    )
+    .await?;
 
     assert_eq!(provider.get_balance(stealth_address).await?, amount);
     let scanner = recipient.scanner()?;

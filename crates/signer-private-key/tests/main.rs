@@ -1,15 +1,14 @@
-//! Tests for [`SimpleSigner`].
 #![allow(clippy::expect_used)]
 
 use alloy_dyn_abi::TypedData;
 use alloy_eips::eip7702::Authorization;
 use alloy_primitives::{Address, U256, hex};
 use alloy_signer::k256::ecdsa::SigningKey;
-use alloy_signer_local::PrivateKeySigner;
-use edw_core::signer::{Signer, simple::SimpleSigner};
+use edw_signer::EcdsaSigner;
+use edw_signer_private_key::PrivateKeySigner;
 
 const KEY: [u8; 32] = hex!("c85ef7d79691fe79573b1a7064c19c1a9819ebdbd1faaab1a8ec92344438aaf4");
-const EIP712_MAIL: &str = include_str!("../fixtures/eip712_mail.json");
+const EIP712_MAIL: &str = include_str!("eip712_mail.json");
 const EIP712_SIGNATURE: [u8; 65] = hex!(
     "4355c47d63924e8a72e509b65029052eb6c299d53a04e167c5775fd466751c9d\
      07299936d304c153f6443dfa05f40ff007d72911b6f72307f996231605b91562\
@@ -22,15 +21,16 @@ const EIP191_SIGNATURE: [u8; 65] = hex!(
      1b"
 );
 
-fn signer_pair() -> (SimpleSigner, PrivateKeySigner) {
-    let reference = PrivateKeySigner::random();
-    let ours = SimpleSigner::from_key(reference.credential().clone());
+fn signer_pair() -> (PrivateKeySigner, alloy_signer_local::PrivateKeySigner) {
+    let reference = alloy_signer_local::PrivateKeySigner::random();
+    let ours = PrivateKeySigner::from_signing_key(reference.credential().clone());
     (ours, reference)
 }
 
 #[tokio::test]
 async fn personal_sign_matches_the_eip191_vector() {
-    let signer = SimpleSigner::from_key(SigningKey::from_slice(&KEY).expect("valid key"));
+    let signer =
+        PrivateKeySigner::from_signing_key(SigningKey::from_slice(&KEY).expect("valid key"));
 
     let signature = signer.personal_sign(MESSAGE).await.expect("sign");
 
@@ -39,7 +39,8 @@ async fn personal_sign_matches_the_eip191_vector() {
 
 #[tokio::test]
 async fn sign_typed_data_matches_the_eip712_published_vector() {
-    let signer = SimpleSigner::from_key(SigningKey::from_slice(&KEY).expect("valid key"));
+    let signer =
+        PrivateKeySigner::from_signing_key(SigningKey::from_slice(&KEY).expect("valid key"));
     let data: TypedData = serde_json::from_str(EIP712_MAIL).expect("parse typed data");
 
     let signature = signer.sign_typed_data(&data).await.expect("sign");

@@ -2588,6 +2588,9 @@ dependencies = [
  "edw-core",
  "edw-network",
  "edw-primitives",
+ "edw-signer",
+ "edw-signer-ledger",
+ "edw-signer-private-key",
  "edw-store",
  "libc",
  "rpassword",
@@ -2603,7 +2606,6 @@ dependencies = [
 name = "edw-core"
 version = "0.0.1"
 dependencies = [
- "alloy-consensus",
  "alloy-contract",
  "alloy-dyn-abi",
  "alloy-eips",
@@ -2614,7 +2616,6 @@ dependencies = [
  "alloy-provider",
  "alloy-rpc-types-eth",
  "alloy-signer",
- "alloy-signer-ledger",
  "alloy-signer-local",
  "alloy-sol-types",
  "alloy-transport",
@@ -2623,6 +2624,9 @@ dependencies = [
  "bip39",
  "edw-network",
  "edw-primitives",
+ "edw-signer",
+ "edw-signer-ledger",
+ "edw-signer-private-key",
  "edw-store",
  "edw-store-redb",
  "futures",
@@ -2690,21 +2694,44 @@ dependencies = [
  "alloy-consensus",
  "alloy-dyn-abi",
  "alloy-eips",
+ "alloy-network",
  "alloy-primitives",
+ "alloy-signer",
  "async-trait",
  "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "edw-signer-alloy"
+name = "edw-signer-ledger"
+version = "0.0.1"
+dependencies = [
+ "alloy-consensus",
+ "alloy-dyn-abi",
+ "alloy-eips",
+ "alloy-network",
+ "alloy-primitives",
+ "alloy-signer",
+ "alloy-signer-ledger",
+ "async-trait",
+ "edw-signer",
+ "futures",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "edw-signer-private-key"
 version = "0.0.1"
 dependencies = [
  "alloy-dyn-abi",
+ "alloy-eips",
  "alloy-primitives",
  "alloy-signer",
+ "alloy-signer-local",
  "async-trait",
  "edw-signer",
- "thiserror 2.0.21",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

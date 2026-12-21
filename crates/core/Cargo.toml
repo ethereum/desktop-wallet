@@ -7,6 +7,9 @@ edition = "2024"
 async-trait = { workspace = true }
 edw-network = { workspace = true }
 edw-primitives = { workspace = true }
+edw-signer = { workspace = true }
+edw-signer-ledger = { workspace = true }
+edw-signer-private-key = { workspace = true }
 edw-store = { workspace = true }
 edw-store-redb = { workspace = true }
 thiserror = { workspace = true }
@@ -35,9 +38,7 @@ alloy-ens = { workspace = true }
 alloy-sol-types = { workspace = true }
 alloy-rpc-types-eth = { workspace = true }
 alloy-network = { workspace = true }
-alloy-consensus = { workspace = true }
 alloy-dyn-abi = { workspace = true, features = ["eip712"] }
-alloy-signer-ledger = { workspace = true }
 alloy-signer-local = { workspace = true }
 
 [dev-dependencies]

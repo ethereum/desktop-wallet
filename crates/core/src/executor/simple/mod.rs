@@ -6,13 +6,13 @@ use alloy_network::{
 use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::TransactionRequest;
 use edw_network::NetworkEndpointError;
+use edw_signer::EcdsaSigner;
 use tracing::info;
 
 use crate::{
     delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError},
     executor::{CallId, CallReceipt, Executor, ExecutorError},
     prelude::*,
-    signer::Signer,
 };
 
 const SIMPLE_EXECUTOR_TAG: &str = "simple-executor";
@@ -51,7 +51,7 @@ impl SimpleExecutor {
     /// # Errors
     /// Returns an error if there is a RPC error.
     pub async fn new(
-        signer: Arc<dyn Signer>,
+        signer: Arc<dyn EcdsaSigner>,
         provider: Arc<dyn NetworkEndpoint>,
     ) -> Result<Self, SimpleExecutorError> {
         Self::new_with_implementation(signer, SIMPLE_DELEGATE_ADDRESS, provider).await
@@ -62,7 +62,7 @@ impl SimpleExecutor {
     /// # Errors
     /// Returns an error if there is a RPC error.
     pub async fn new_with_implementation(
-        signer: Arc<dyn Signer>,
+        signer: Arc<dyn EcdsaSigner>,
         implementation: Address,
         provider: Arc<dyn NetworkEndpoint>,
     ) -> Result<Self, SimpleExecutorError> {
@@ -87,7 +87,7 @@ impl SimpleExecutor {
     /// for the signer's address.
     async fn authorize_if_missing(
         implementation: Address,
-        signer: &Arc<dyn Signer>,
+        signer: &Arc<dyn EcdsaSigner>,
         provider: &dyn NetworkEndpoint,
     ) -> Result<(), SimpleExecutorError> {
         let delegator = signer.address();

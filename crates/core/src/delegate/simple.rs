@@ -8,11 +8,9 @@ use alloy_primitives::{Address, Bytes, U256, address};
 use alloy_rpc_types_eth::TransactionRequest;
 use alloy_sol_types::{SolCall, eip712_domain};
 use edw_network::NetworkEndpointError;
+use edw_signer::{EcdsaSigner, SignerError};
 
-use crate::{
-    prelude::*,
-    signer::{Signer, SignerError},
-};
+use crate::prelude::*;
 
 mod sol {
     use alloy_sol_types::sol;
@@ -52,7 +50,7 @@ pub const SIMPLE_DELEGATE_ADDRESS: Address = address!("0xACAe14c5d84EA4a1ddb84bF
 /// execution of multiple calls and gasless execution for the signer.
 pub struct SimpleDelegate {
     network_id: u64,
-    signer: Arc<dyn Signer>,
+    signer: Arc<dyn EcdsaSigner>,
     provider: Arc<dyn NetworkEndpoint>,
 }
 
@@ -75,7 +73,7 @@ impl SimpleDelegate {
     /// Returns an error if the signer's code is not delegated to the implementation
     /// address or if there is an RPC error.
     pub async fn new_with_implementation(
-        signer: Arc<dyn Signer>,
+        signer: Arc<dyn EcdsaSigner>,
         implementation: Address,
         provider: Arc<dyn NetworkEndpoint>,
     ) -> Result<Self, SimpleDelegateError> {
@@ -97,7 +95,7 @@ impl SimpleDelegate {
     /// Returns an error if an RPC error occurs or if the signer fails to sign
     /// the authorization.
     pub async fn authorize_implementation(
-        signer: &dyn Signer,
+        signer: &dyn EcdsaSigner,
         nonce: u64,
         provider: &dyn NetworkEndpoint,
         implementation: Address,
@@ -136,7 +134,7 @@ impl SimpleDelegate {
     /// The account does not need to be delegated yet. A transaction that carries the
     /// authorization can execute this call in the same inclusion.
     pub async fn signed_batch(
-        signer: &dyn Signer,
+        signer: &dyn EcdsaSigner,
         network_id: u64,
         nonce: U256,
         calls: &[Call],
