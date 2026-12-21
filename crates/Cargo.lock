@@ -2592,6 +2592,7 @@ dependencies = [
  "edw-signer-ledger",
  "edw-signer-private-key",
  "edw-store",
+ "edw-vault",
  "libc",
  "rpassword",
  "serde",
@@ -2606,8 +2607,6 @@ dependencies = [
 name = "edw-core"
 version = "0.0.1"
 dependencies = [
- "alloy-contract",
- "alloy-dyn-abi",
  "alloy-eips",
  "alloy-ens",
  "alloy-network",
@@ -2627,8 +2626,11 @@ dependencies = [
  "edw-signer",
  "edw-signer-ledger",
  "edw-signer-private-key",
+ "edw-simple-delegate",
  "edw-store",
  "edw-store-redb",
+ "edw-vault",
+ "edw-vault-address",
  "futures",
  "kohaku-fork-kit",
  "kohaku-stealth",
@@ -2639,7 +2641,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "tracing-subscriber",
  "uuid",
  "zeroize",
@@ -2656,6 +2657,32 @@ dependencies = [
  "async-trait",
  "edw-primitives",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "edw-executor-simple"
+version = "0.0.1"
+dependencies = [
+ "alloy-contract",
+ "alloy-network",
+ "alloy-node-bindings",
+ "alloy-primitives",
+ "alloy-provider",
+ "alloy-rpc-types-eth",
+ "alloy-signer-local",
+ "alloy-sol-types",
+ "async-trait",
+ "edw-executor",
+ "edw-network",
+ "edw-primitives",
+ "edw-signer",
+ "edw-signer-private-key",
+ "edw-simple-delegate",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2735,6 +2762,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "edw-simple-delegate"
+version = "0.0.1"
+dependencies = [
+ "alloy-contract",
+ "alloy-dyn-abi",
+ "alloy-eips",
+ "alloy-node-bindings",
+ "alloy-primitives",
+ "alloy-provider",
+ "alloy-rpc-types-eth",
+ "alloy-signer-local",
+ "alloy-sol-types",
+ "edw-network",
+ "edw-primitives",
+ "edw-signer",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "edw-store"
 version = "0.0.1"
 dependencies = [
@@ -2772,6 +2821,49 @@ dependencies = [
  "edw-primitives",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "edw-vault-address"
+version = "0.0.1"
+dependencies = [
+ "alloy-primitives",
+ "alloy-rpc-types-eth",
+ "alloy-sol-types",
+ "alloy-transport",
+ "async-trait",
+ "edw-network",
+ "edw-primitives",
+ "edw-vault",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "edw-vault-simple"
+version = "0.0.1"
+dependencies = [
+ "alloy-contract",
+ "alloy-network",
+ "alloy-node-bindings",
+ "alloy-primitives",
+ "alloy-provider",
+ "alloy-rpc-types-eth",
+ "alloy-signer-local",
+ "alloy-sol-types",
+ "async-trait",
+ "edw-executor",
+ "edw-executor-simple",
+ "edw-network",
+ "edw-primitives",
+ "edw-signer",
+ "edw-signer-private-key",
+ "edw-simple-delegate",
+ "edw-vault",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

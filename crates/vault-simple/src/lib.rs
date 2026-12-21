@@ -1,19 +1,20 @@
 use std::sync::Arc;
 
 use alloy_primitives::{Address, Bytes, U256};
-use alloy_rpc_types_eth::SignedAuthorization;
-use alloy_sol_types::SolCall;
-use edw_network::NetworkEndpointError;
+use alloy_rpc_types_eth::{SignedAuthorization, TransactionRequest};
+use alloy_sol_types::{SolCall, sol};
+use edw_network::{NetworkEndpoint, NetworkEndpointError};
+use edw_primitives::{AssetId, Call};
 use edw_signer::EcdsaSigner;
+use edw_simple_delegate::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError};
+use edw_vault::{Vault, VaultError, Visibility};
 
-use crate::{
-    asset::{self, AssetError, Erc20},
-    delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError},
-    prelude::*,
-    vault::{Balance, Visibility},
-};
-
-const SIMPLE_VAULT_TAG: &str = "simple-vault";
+sol!(
+    contract Erc20 {
+        function balanceOf(address) external view returns (uint256);
+        function transfer(address to, uint256 amount) external returns (bool);
+    }
+);
 
 /// `SimpleVault` is a basic [`Vault`] implementation that uses a signer-based wallet
 /// to store and transfer assets through its address. It uses the`SimpleDelegate`
@@ -31,8 +32,8 @@ pub enum SimpleVaultError {
     NotAuthorized,
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
-    #[error(transparent)]
-    Asset(#[from] AssetError),
+    #[error("{0} returned no valid balanceOf(); it may not be an ERC-20")]
+    NoBalance(Address),
 }
 
 impl SimpleVault {
@@ -97,20 +98,15 @@ impl SimpleVault {
 
 #[async_trait::async_trait]
 impl Vault for SimpleVault {
-    fn tag(&self) -> &'static str {
-        SIMPLE_VAULT_TAG
-    }
-
     fn visibility(&self) -> Visibility {
         Visibility::Public
     }
 
-    async fn balance(&self, asset: &AssetId) -> Result<Balance, VaultError> {
-        let amount = match asset {
+    async fn balance(&self, asset: &AssetId) -> Result<U256, VaultError> {
+        Ok(match asset {
             AssetId::Native { .. } => self.balance_native().await?,
             AssetId::Erc20 { address: token, .. } => self.balance_erc20(*token).await?,
-        };
-        Ok(Balance::spendable(amount))
+        })
     }
 }
 
@@ -153,7 +149,17 @@ impl SimpleVault {
     }
 
     async fn balance_erc20(&self, token: Address) -> Result<U256, SimpleVaultError> {
-        Ok(asset::erc20_balance(self.provider.as_ref(), token, self.address()).await?)
+        let call = Erc20::balanceOfCall::new((self.address(),));
+        let data = self
+            .provider
+            .call(
+                TransactionRequest::default()
+                    .to(token)
+                    .input(call.abi_encode().into()),
+            )
+            .await?;
+        Erc20::balanceOfCall::abi_decode_returns(&data)
+            .map_err(|_| SimpleVaultError::NoBalance(token))
     }
 
     fn deposit_native(&self, amount: U256) -> Vec<Call> {

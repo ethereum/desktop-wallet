@@ -1,0 +1,30 @@
+[package]
+name = "edw-executor-simple"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+alloy-network.workspace = true
+alloy-primitives.workspace = true
+alloy-rpc-types-eth.workspace = true
+async-trait.workspace = true
+edw-executor.workspace = true
+edw-network.workspace = true
+edw-primitives.workspace = true
+edw-signer.workspace = true
+edw-simple-delegate.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+alloy-contract.workspace = true
+alloy-node-bindings.workspace = true
+alloy-provider.workspace = true
+alloy-signer-local.workspace = true
+alloy-sol-types = { workspace = true, features = ["json"] }
+edw-signer-private-key.workspace = true
+tokio.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[lints]
+workspace = true

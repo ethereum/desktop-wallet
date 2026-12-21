@@ -17,7 +17,7 @@ use edw_core::{
     },
     stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
     user_operation::SIMPLE_7702_DELEGATE,
-    vault::address::DerivedAddress,
+    vault::DerivedAddress,
 };
 use edw_network::NetworkEndpoint;
 use edw_primitives::Call;

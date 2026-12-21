@@ -7,10 +7,11 @@ use edw_core::{
     balance::{self, AssetTotals, VaultBalances},
     instance::{Instance, InstanceError},
     profile::ProfileRecord,
-    vault::{Balance, Vault, VaultRecord, Visibility},
+    vault::{VaultKind, VaultRecord},
 };
 use edw_network::NetworkEndpoint;
 use edw_primitives::AssetId;
+use edw_vault::{Vault, Visibility};
 use serde::Serialize;
 
 use crate::{
@@ -39,26 +40,18 @@ struct Asset {
 
 #[derive(Serialize)]
 struct Amount {
-    #[serde(skip)]
-    value: U256,
     #[serde(rename = "amount")]
     base_units: String,
     formatted: String,
 }
 
 #[derive(Serialize)]
-struct BalanceAmounts {
-    spendable: Amount,
-    pending: Amount,
-}
-
-#[derive(Serialize)]
 struct AssetRow {
     #[serde(flatten)]
     asset: Asset,
-    public: BalanceAmounts,
-    private: BalanceAmounts,
-    total: BalanceAmounts,
+    public: Amount,
+    private: Amount,
+    total: Amount,
 }
 
 #[derive(Serialize)]
@@ -66,7 +59,7 @@ struct VaultAssetRow {
     #[serde(flatten)]
     asset: Asset,
     #[serde(flatten)]
-    balance: BalanceAmounts,
+    balance: Amount,
 }
 
 #[derive(Serialize)]
@@ -115,25 +108,17 @@ impl Asset {
 
     fn amount(&self, amount: U256) -> anyhow::Result<Amount> {
         Ok(Amount {
-            value: amount,
             base_units: amount.to_string(),
             formatted: format_amount(amount, self.decimals)?,
-        })
-    }
-
-    fn balance(&self, balance: Balance) -> anyhow::Result<BalanceAmounts> {
-        Ok(BalanceAmounts {
-            spendable: self.amount(balance.spendable)?,
-            pending: self.amount(balance.pending)?,
         })
     }
 
     fn row(&self, totals: &AssetTotals) -> anyhow::Result<AssetRow> {
         Ok(AssetRow {
             asset: self.clone(),
-            public: self.balance(totals.public)?,
-            private: self.balance(totals.private)?,
-            total: self.balance(totals.total())?,
+            public: self.amount(totals.public)?,
+            private: self.amount(totals.private)?,
+            total: self.amount(totals.total())?,
         })
     }
 }
@@ -161,23 +146,24 @@ impl BalanceArgs {
         let ids: Vec<AssetId> = assets.iter().map(|asset| asset.id.clone()).collect();
 
         let endpoint = instance.rpc().await?;
-        let (vaults, unbuilt) = build_vaults(&instance, &profile, &endpoint).await?;
+        let (built, unbuilt) = build_vaults(&instance, &profile, &endpoint).await?;
         for vault in &unbuilt {
             eprintln!(
                 "Could not build {} vault: {}",
-                vault.record.tag, vault.error
+                vault.record.kind, vault.error
             );
         }
-        let read = balance::read(&vaults, &ids).await;
-        for vault in &read {
+        let read = balance::read(built.iter().map(|(_, vault)| vault.as_ref()), &ids).await;
+        let kinds = || built.iter().map(|(kind, _)| *kind);
+        for (kind, vault) in kinds().zip(&read) {
             if let Err(error) = &vault.balances {
-                eprintln!("Could not read {}: {error}", vault.tag);
+                eprintln!("Could not read {kind}: {error}");
             }
         }
 
         let vaults = self
             .detailed
-            .then(|| vault_rows(&assets, &read, &unbuilt))
+            .then(|| vault_rows(&assets, kinds().zip(&read), &unbuilt))
             .transpose()?;
         let totals = balance::totals(&read, assets.len());
 
@@ -195,19 +181,9 @@ impl BalanceArgs {
     }
 }
 
-impl fmt::Display for BalanceAmounts {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.spendable.formatted)?;
-        if !self.pending.value.is_zero() {
-            write!(f, " (+{} pending)", self.pending.formatted)?;
-        }
-        Ok(())
-    }
-}
-
 impl Report for BalanceReport {
     const KIND: &'static str = "edw/balance";
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
 }
 
 impl fmt::Display for BalanceReport {
@@ -219,9 +195,9 @@ impl fmt::Display for BalanceReport {
             .map(|row| {
                 vec![
                     row.asset.symbol.clone(),
-                    row.public.to_string(),
-                    row.private.to_string(),
-                    row.total.to_string(),
+                    row.public.formatted.clone(),
+                    row.private.formatted.clone(),
+                    row.total.formatted.clone(),
                 ]
             })
             .collect();
@@ -246,7 +222,7 @@ impl fmt::Display for BalanceReport {
                 let rows: Vec<Vec<String>> = vault
                     .assets
                     .iter()
-                    .map(|row| vec![row.asset.symbol.clone(), row.balance.to_string()])
+                    .map(|row| vec![row.asset.symbol.clone(), row.balance.formatted.clone()])
                     .collect();
                 write_table(f, "  ", &["asset", "balance"], &rows)?;
             }
@@ -255,37 +231,36 @@ impl fmt::Display for BalanceReport {
     }
 }
 
-/// Builds `profile`'s vaults. An empty record list needs no endpoint.
+/// Builds `profile`'s vaults, each beside its kind. An empty record list needs no endpoint.
 async fn build_vaults(
     instance: &Instance,
     profile: &ProfileRecord,
     endpoint: &Arc<dyn NetworkEndpoint>,
-) -> anyhow::Result<(Vec<Box<dyn Vault>>, Vec<UnbuiltVault>)> {
+) -> anyhow::Result<(Vec<(VaultKind, Box<dyn Vault>)>, Vec<UnbuiltVault>)> {
     let records = instance.vault_records(profile).await?;
     if records.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let built = instance.build_vaults(&records, endpoint).await;
+    let results = instance.build_vaults(&records, endpoint).await;
 
-    let mut vaults = Vec::new();
+    let mut built = Vec::new();
     let mut unbuilt = Vec::new();
-    for (record, vault) in records.into_iter().zip(built) {
+    for (record, vault) in records.into_iter().zip(results) {
         match vault {
-            Ok(vault) => vaults.push(vault),
+            Ok(vault) => built.push((record.kind, vault)),
             Err(error) => unbuilt.push(UnbuiltVault { record, error }),
         }
     }
-    Ok((vaults, unbuilt))
+    Ok((built, unbuilt))
 }
 
-fn vault_rows(
+fn vault_rows<'a>(
     assets: &[Asset],
-    read: &[VaultBalances],
+    read: impl Iterator<Item = (VaultKind, &'a VaultBalances)>,
     unbuilt: &[UnbuiltVault],
 ) -> anyhow::Result<Vec<VaultRow>> {
     let mut rows = read
-        .iter()
-        .map(|vault| {
+        .map(|(kind, vault)| {
             let (status, error, rows) = match &vault.balances {
                 Ok(balances) => (VaultStatus::Ok, None, vault_asset_rows(assets, balances)?),
                 Err(error) => (
@@ -295,7 +270,7 @@ fn vault_rows(
                 ),
             };
             Ok(VaultRow {
-                tag: vault.tag.to_string(),
+                tag: kind.to_string(),
                 visibility: Some(vault.visibility),
                 status,
                 error,
@@ -304,7 +279,7 @@ fn vault_rows(
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     rows.extend(unbuilt.iter().map(|vault| VaultRow {
-        tag: vault.record.tag.clone(),
+        tag: vault.record.kind.to_string(),
         visibility: None,
         status: VaultStatus::Unavailable,
         error: Some(vault.error.to_string()),
@@ -313,14 +288,14 @@ fn vault_rows(
     Ok(rows)
 }
 
-fn vault_asset_rows(assets: &[Asset], balances: &[Balance]) -> anyhow::Result<Vec<VaultAssetRow>> {
+fn vault_asset_rows(assets: &[Asset], balances: &[U256]) -> anyhow::Result<Vec<VaultAssetRow>> {
     assets
         .iter()
         .zip(balances)
         .map(|(asset, balance)| {
             Ok(VaultAssetRow {
                 asset: asset.clone(),
-                balance: asset.balance(*balance)?,
+                balance: asset.amount(*balance)?,
             })
         })
         .collect()
@@ -352,50 +327,43 @@ fn write_table(
 
 #[cfg(test)]
 mod tests {
-    use edw_core::vault::VaultError;
+    use edw_vault::VaultError;
 
     use super::*;
-
-    fn amount(value: u64, formatted: &str) -> Amount {
-        Amount {
-            value: U256::from(value),
-            base_units: value.to_string(),
-            formatted: formatted.to_string(),
-        }
-    }
-
-    #[test]
-    fn pending_shows_beside_spendable() {
-        let balance = BalanceAmounts {
-            spendable: amount(15, "1.5"),
-            pending: amount(1, "0.1"),
-        };
-        assert_eq!(balance.to_string(), "1.5 (+0.1 pending)");
-    }
 
     #[test]
     fn a_vault_that_failed_to_read_is_unavailable_with_its_error() {
         let read = [VaultBalances {
-            tag: "simple-vault",
             visibility: Visibility::Public,
             balances: Err(VaultError::Other("unreadable".into())),
         }];
-        let rows = vault_rows(&[Asset::native("eth".to_string(), 1)], &read, &[]).unwrap();
+        let rows = vault_rows(
+            &[Asset::native("eth".to_string(), 1)],
+            [VaultKind::Address].into_iter().zip(&read),
+            &[],
+        )
+        .unwrap();
         assert!(matches!(rows[0].status, VaultStatus::Unavailable));
         assert!(rows[0].error.is_some());
     }
 
     #[test]
     fn a_vault_that_failed_to_build_is_unavailable_without_a_visibility() {
+        let record = VaultRecord::new(VaultKind::Address);
         let unbuilt = [UnbuiltVault {
-            record: VaultRecord::new("no-such-vault"),
-            error: InstanceError::UnknownVaultTag("no-such-vault".to_string()),
+            error: InstanceError::MissingAddress(record.id),
+            record,
         }];
-        let rows = vault_rows(&[Asset::native("eth".to_string(), 1)], &[], &unbuilt).unwrap();
+        let rows = vault_rows(
+            &[Asset::native("eth".to_string(), 1)],
+            std::iter::empty(),
+            &unbuilt,
+        )
+        .unwrap();
         assert!(matches!(rows[0].status, VaultStatus::Unavailable));
         assert_eq!(
             (rows[0].tag.as_str(), &rows[0].visibility),
-            ("no-such-vault", &None)
+            ("address", &None)
         );
     }
 }

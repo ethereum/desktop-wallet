@@ -3,16 +3,15 @@ use std::sync::Arc;
 use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;
 use edw_store::WriteTx;
+use edw_vault::Vault;
+use edw_vault_address::AddressVault;
 use futures::future::join_all;
 
 use super::{Instance, InstanceError, keys};
 use crate::{
     mnemonic::scan::EoaScan,
     profile::ProfileRecord,
-    vault::{
-        Vault, VaultRecord,
-        address::{ADDRESS_VAULT_TAG, AddressVault, DerivedAddress},
-    },
+    vault::{DerivedAddress, VaultKind, VaultRecord},
 };
 
 impl Instance {
@@ -35,7 +34,7 @@ impl Instance {
         let mut addresses = Vec::new();
         for record in records
             .iter()
-            .filter(|record| record.tag == ADDRESS_VAULT_TAG)
+            .filter(|record| record.kind == VaultKind::Address)
         {
             let derived = tx.get(&keys::derived_address(record)).await?;
             addresses.push(derived.ok_or(InstanceError::MissingAddress(record.id))?);
@@ -113,8 +112,8 @@ impl Instance {
         record: &VaultRecord,
         endpoint: &Arc<dyn NetworkEndpoint>,
     ) -> Result<Box<dyn Vault>, InstanceError> {
-        match record.tag.as_str() {
-            ADDRESS_VAULT_TAG => {
+        match record.kind {
+            VaultKind::Address => {
                 let mut tx = self.store.begin_read().await?;
                 let derived = tx
                     .get(&keys::derived_address(record))
@@ -125,7 +124,6 @@ impl Instance {
                     endpoint.clone(),
                 )))
             }
-            tag => Err(InstanceError::UnknownVaultTag(tag.to_string())),
         }
     }
 
@@ -144,7 +142,7 @@ impl Instance {
             .collect();
 
         for &(index, address) in &missing {
-            let record = VaultRecord::new(ADDRESS_VAULT_TAG);
+            let record = VaultRecord::new(VaultKind::Address);
             tx.set(
                 &keys::derived_address(&record),
                 &DerivedAddress { address, index },
@@ -164,7 +162,7 @@ async fn stored_indices(
     let mut indices = Vec::new();
     for record in records
         .iter()
-        .filter(|record| record.tag == ADDRESS_VAULT_TAG)
+        .filter(|record| record.kind == VaultKind::Address)
     {
         let derived = tx
             .get(&keys::derived_address(record))
@@ -219,7 +217,10 @@ mod tests {
     #[tokio::test]
     async fn added_vaults_are_listed_in_order() {
         let instance = instance().await;
-        let (first, second) = (VaultRecord::new("a"), VaultRecord::new("b"));
+        let (first, second) = (
+            VaultRecord::new(VaultKind::Address),
+            VaultRecord::new(VaultKind::Address),
+        );
         instance
             .add_vault(&profile(0), first.clone())
             .await
@@ -238,7 +239,7 @@ mod tests {
     async fn a_vault_is_listed_only_for_its_profile() {
         let instance = instance().await;
         instance
-            .add_vault(&profile(0), VaultRecord::new("a"))
+            .add_vault(&profile(0), VaultRecord::new(VaultKind::Address))
             .await
             .unwrap();
         assert!(
@@ -251,14 +252,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unknown_tag_fails_only_its_own_vault() {
+    async fn a_vault_missing_its_address_fails_only_itself() {
         let instance = instance().await;
         instance
-            .add_vault(&profile(0), VaultRecord::new("no-such-vault"))
+            .add_address_vault(&profile(0), 1, Address::repeat_byte(1))
             .await
             .unwrap();
         instance
-            .add_address_vault(&profile(0), 1, Address::repeat_byte(1))
+            .add_vault(&profile(0), VaultRecord::new(VaultKind::Address))
             .await
             .unwrap();
         let records = instance.vault_records(&profile(0)).await.unwrap();
@@ -266,8 +267,8 @@ mod tests {
 
         let built = instance.build_vaults(&records, &endpoint).await;
 
-        assert!(built[0].is_err());
-        assert!(built[1].is_ok());
+        assert!(built[0].is_ok());
+        assert!(built[1].is_err());
     }
 
     #[tokio::test]
@@ -328,23 +329,6 @@ mod tests {
             derived_addresses(&instance, &profile(0)).await,
             [(7, address)]
         );
-    }
-
-    #[tokio::test]
-    async fn vaults_of_other_kinds_are_not_read_as_addresses() {
-        let instance = instance().await;
-        instance
-            .add_vault(&profile(0), VaultRecord::new("other"))
-            .await
-            .unwrap();
-        let first = Address::repeat_byte(0xa0);
-
-        let added = instance
-            .add_scanned_address_vaults(&profile(0), None, first)
-            .await
-            .unwrap();
-
-        assert_eq!(added, [(0, first)]);
     }
 
     #[tokio::test]

@@ -1,40 +1,42 @@
 //! Balances held across a profile's vaults.
 
+use alloy_primitives::U256;
 use edw_primitives::AssetId;
+use edw_vault::{Vault, VaultError, Visibility};
 use futures::future::{join_all, try_join_all};
-
-use crate::vault::{Balance, Vault, VaultError, Visibility};
 
 /// One vault's balance of each asset, in the order of the assets passed to [`read`].
 #[derive(Debug)]
 pub struct VaultBalances {
-    pub tag: &'static str,
     pub visibility: Visibility,
-    pub balances: Result<Vec<Balance>, VaultError>,
+    pub balances: Result<Vec<U256>, VaultError>,
 }
 
 /// One asset's holdings across the vaults that could be read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AssetTotals {
-    pub public: Balance,
-    pub private: Balance,
+    pub public: U256,
+    pub private: U256,
 }
 
 impl AssetTotals {
     #[must_use]
-    pub fn total(&self) -> Balance {
+    pub fn total(&self) -> U256 {
         self.public.saturating_add(self.private)
     }
 }
 
-/// Reads every vault's balance of every asset, all concurrently.
+/// Reads every vault's balance of every asset, all concurrently. The result keeps the order of
+/// `vaults`.
 ///
 /// A vault fails as a whole if any one of its assets fails to read. It keeps that error, and
 /// does not stop the others being read.
-pub async fn read(vaults: &[Box<dyn Vault>], assets: &[AssetId]) -> Vec<VaultBalances> {
-    join_all(vaults.iter().map(|vault| async move {
+pub async fn read<'a>(
+    vaults: impl IntoIterator<Item = &'a dyn Vault>,
+    assets: &[AssetId],
+) -> Vec<VaultBalances> {
+    join_all(vaults.into_iter().map(|vault| async move {
         VaultBalances {
-            tag: vault.tag(),
             visibility: vault.visibility(),
             balances: try_join_all(assets.iter().map(|asset| vault.balance(asset))).await,
         }
@@ -82,52 +84,43 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Vault for FixedVault {
-        fn tag(&self) -> &'static str {
-            "fixed"
-        }
-
         fn visibility(&self) -> Visibility {
             Visibility::Public
         }
 
-        async fn balance(&self, asset: &AssetId) -> Result<Balance, VaultError> {
-            Ok(Balance::spendable(U256::from(match asset {
+        async fn balance(&self, asset: &AssetId) -> Result<U256, VaultError> {
+            Ok(U256::from(match asset {
                 AssetId::Native { .. } => self.native,
                 AssetId::Erc20 { .. } => self.token,
-            })))
+            }))
         }
     }
 
     #[async_trait::async_trait]
     impl Vault for FailingVault {
-        fn tag(&self) -> &'static str {
-            "failing"
-        }
-
         fn visibility(&self) -> Visibility {
             Visibility::Public
         }
 
-        async fn balance(&self, _asset: &AssetId) -> Result<Balance, VaultError> {
+        async fn balance(&self, _asset: &AssetId) -> Result<U256, VaultError> {
             Err(VaultError::Other("unreadable".into()))
         }
     }
 
-    fn spendable(amount: u64) -> Balance {
-        Balance::spendable(U256::from(amount))
+    fn amount(amount: u64) -> U256 {
+        U256::from(amount)
     }
 
     /// Both visibilities together, without [`AssetTotals::total`].
-    fn held(totals: &AssetTotals) -> Balance {
+    fn held(totals: &AssetTotals) -> U256 {
         totals.public.saturating_add(totals.private)
     }
 
     fn read_vault(
         visibility: Visibility,
-        balances: Result<Vec<Balance>, VaultError>,
+        balances: Result<Vec<U256>, VaultError>,
     ) -> VaultBalances {
         VaultBalances {
-            tag: "fixed",
             visibility,
             balances,
         }
@@ -140,7 +133,7 @@ mod tests {
             token: 2,
         })];
         let read = read(
-            &vaults,
+            vaults.iter().map(AsRef::as_ref),
             &[
                 AssetId::Erc20 {
                     chain_id: 1,
@@ -150,10 +143,7 @@ mod tests {
             ],
         )
         .await;
-        assert_eq!(
-            read[0].balances.as_ref().unwrap(),
-            &[spendable(2), spendable(1)]
-        );
+        assert_eq!(read[0].balances.as_ref().unwrap(), &[amount(2), amount(1)]);
     }
 
     #[tokio::test]
@@ -165,45 +155,36 @@ mod tests {
                 token: 2,
             }),
         ];
-        let read = read(&vaults, &[AssetId::Native { chain_id: 1 }]).await;
+        let read = read(
+            vaults.iter().map(AsRef::as_ref),
+            &[AssetId::Native { chain_id: 1 }],
+        )
+        .await;
         assert!(read[0].balances.is_err());
-        assert_eq!(read[1].balances.as_ref().unwrap(), &[spendable(1)]);
+        assert_eq!(read[1].balances.as_ref().unwrap(), &[amount(1)]);
     }
 
     #[test]
     fn totals_sum_each_asset_across_vaults() {
         let vaults = [
-            read_vault(Visibility::Public, Ok(vec![spendable(1), spendable(10)])),
-            read_vault(Visibility::Public, Ok(vec![spendable(2), spendable(20)])),
+            read_vault(Visibility::Public, Ok(vec![amount(1), amount(10)])),
+            read_vault(Visibility::Public, Ok(vec![amount(2), amount(20)])),
         ];
-        let held: Vec<Balance> = totals(&vaults, 2).iter().map(held).collect();
-        assert_eq!(held, [spendable(3), spendable(30)]);
-    }
-
-    #[test]
-    fn totals_sum_pending_across_vaults() {
-        let pending = |amount: u64| Balance {
-            spendable: U256::ZERO,
-            pending: U256::from(amount),
-        };
-        let vaults = [
-            read_vault(Visibility::Public, Ok(vec![pending(1)])),
-            read_vault(Visibility::Public, Ok(vec![pending(2)])),
-        ];
-        assert_eq!(held(&totals(&vaults, 1)[0]).pending, U256::from(3));
+        let held: Vec<U256> = totals(&vaults, 2).iter().map(held).collect();
+        assert_eq!(held, [amount(3), amount(30)]);
     }
 
     #[test]
     fn totals_keep_public_and_private_apart() {
         let vaults = [
-            read_vault(Visibility::Public, Ok(vec![spendable(1)])),
-            read_vault(Visibility::Private, Ok(vec![spendable(2)])),
+            read_vault(Visibility::Public, Ok(vec![amount(1)])),
+            read_vault(Visibility::Private, Ok(vec![amount(2)])),
         ];
         assert_eq!(
             totals(&vaults, 1),
             [AssetTotals {
-                public: spendable(1),
-                private: spendable(2),
+                public: amount(1),
+                private: amount(2),
             }]
         );
     }
@@ -215,18 +196,18 @@ mod tests {
                 Visibility::Public,
                 Err(VaultError::Other("unreadable".into())),
             ),
-            read_vault(Visibility::Public, Ok(vec![spendable(1)])),
+            read_vault(Visibility::Public, Ok(vec![amount(1)])),
         ];
-        assert_eq!(held(&totals(&vaults, 1)[0]), spendable(1));
+        assert_eq!(held(&totals(&vaults, 1)[0]), amount(1));
     }
 
     #[test]
     fn the_total_includes_private_holdings() {
         let totals = AssetTotals {
-            public: spendable(1),
-            private: spendable(2),
+            public: amount(1),
+            private: amount(2),
         };
-        assert_eq!(totals.total(), spendable(3));
+        assert_eq!(totals.total(), amount(3));
     }
 
     #[test]

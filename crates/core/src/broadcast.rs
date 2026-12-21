@@ -6,8 +6,10 @@ use alloy_network::{
 use alloy_primitives::{Address, TxHash, U256};
 use alloy_rpc_types_eth::{TransactionReceipt, TransactionRequest};
 use alloy_transport::TransportError;
-use edw_network::NetworkEndpointError;
+use edw_network::{NetworkEndpoint, NetworkEndpointError};
+use edw_primitives::Call;
 use edw_signer::{EcdsaSigner, SignerError};
+use edw_simple_delegate::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError};
 use kohaku_userop_kit::{
     UserOperationRequest,
     bundler::{Bundler, PrepareUserOperationError},
@@ -16,8 +18,6 @@ use kohaku_userop_kit::{
 
 use crate::{
     bundler::{BundlerList, BundlerListError, Url},
-    delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate},
-    prelude::*,
     user_operation,
 };
 
@@ -50,7 +50,7 @@ pub enum BroadcastError {
     #[error("signer error: {0}")]
     Signer(#[from] SignerError),
     #[error("delegate error: {0}")]
-    Delegate(#[from] crate::delegate::simple::SimpleDelegateError),
+    Delegate(#[from] SimpleDelegateError),
     #[error("transaction builder error: {0}")]
     Builder(#[from] alloy_network::TransactionBuilderError<alloy_network::Ethereum>),
     #[error("transaction {tx} was not mined within {timeout:?}")]

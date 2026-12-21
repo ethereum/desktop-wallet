@@ -7,10 +7,9 @@ use alloy_eips::eip7702::{
 use alloy_primitives::{Address, Bytes, U256, address};
 use alloy_rpc_types_eth::TransactionRequest;
 use alloy_sol_types::{SolCall, eip712_domain};
-use edw_network::NetworkEndpointError;
+use edw_network::{NetworkEndpoint, NetworkEndpointError};
+use edw_primitives::Call;
 use edw_signer::{EcdsaSigner, SignerError};
-
-use crate::prelude::*;
 
 mod sol {
     use alloy_sol_types::sol;
@@ -43,7 +42,9 @@ mod sol {
 
 pub const SIMPLE_DELEGATE_ADDRESS: Address = address!("0xACAe14c5d84EA4a1ddb84bFbDc1a62796677ACcA");
 
-/// `SimpleDelegate` is a 7702-compatible delegate contract loosely based on Safe's
+/// `SimpleDelegate` is a 7702-compatible delegate contract.
+///
+/// Loosely based on Safe's
 /// [`SafeLite`](https://github.com/5afe/safe-eip7702/blob/main/safe-eip7702-contracts/contracts/experimental/SafeLite.sol)
 /// contract. An address can authorize the `SimpleDelegate` contract with a 7702
 /// authorization, then execute signed batches of calls. This is used for atomic
