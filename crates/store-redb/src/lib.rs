@@ -1,10 +1,11 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use edw_store::{Backend, BackendError, BackendRead, BackendWrite, Change, Changes};
 use redb::{
     Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction,
     backends::InMemoryBackend,
 };
+use tokio::task::spawn_blocking;
 
 const TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("kv");
 
@@ -12,7 +13,7 @@ const TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("kv");
 ///
 /// <https://docs.rs/redb/latest/redb/>
 pub struct RedbBackend {
-    db: Database,
+    db: Arc<Database>,
 }
 
 pub struct ReadTx {
@@ -33,6 +34,7 @@ impl RedbBackend {
     #[must_use]
     pub fn open(path: impl AsRef<Path>) -> Result<Self, BackendError> {
         let db = Database::create(path).map_err(BackendError::new)?;
+        let db = Arc::new(db);
         Ok(Self { db })
     }
 
@@ -46,6 +48,7 @@ impl RedbBackend {
         let db = Database::builder()
             .create_with_backend(InMemoryBackend::new())
             .expect("In-memory database creation failed");
+        let db = Arc::new(db);
 
         Self { db }
     }
@@ -59,7 +62,12 @@ impl Backend for RedbBackend {
     }
 
     async fn begin_write(&self) -> Result<Box<dyn BackendWrite>, BackendError> {
-        let tx = self.db.begin_write().map_err(BackendError::new)?;
+        let db = self.db.clone();
+        let tx = spawn_blocking(move || db.begin_write())
+            .await
+            .map_err(BackendError::new)?
+            .map_err(BackendError::new)?;
+
         Ok(Box::new(WriteTx { tx }))
     }
 }
