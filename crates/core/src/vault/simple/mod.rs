@@ -4,12 +4,12 @@ use alloy_primitives::{Address, Bytes, U256};
 use alloy_rpc_types_eth::SignedAuthorization;
 use alloy_sol_types::SolCall;
 use edw_network::NetworkEndpointError;
+use edw_signer::EcdsaSigner;
 
 use crate::{
     asset::{self, AssetError, Erc20},
     delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError},
     prelude::*,
-    signer::Signer,
     vault::{Balance, Visibility},
 };
 
@@ -42,7 +42,7 @@ impl SimpleVault {
     /// Returns an error if the signer's address is not delegated to the `SimpleVault`
     /// implementation contract.
     pub async fn new(
-        signer: Arc<dyn Signer>,
+        signer: Arc<dyn EcdsaSigner>,
         provider: Arc<dyn NetworkEndpoint>,
     ) -> Result<Self, SimpleVaultError> {
         Self::new_with_implementation(signer, SIMPLE_DELEGATE_ADDRESS, provider).await
@@ -54,7 +54,7 @@ impl SimpleVault {
     /// # Errors
     /// Returns an error if an RPC call fails or if the authorization cannot be signed.
     pub async fn authorization(
-        signer: &dyn Signer,
+        signer: &dyn EcdsaSigner,
         provider: &dyn NetworkEndpoint,
     ) -> Result<SignedAuthorization, SimpleVaultError> {
         Self::authorize_implementation(signer, SIMPLE_DELEGATE_ADDRESS, provider).await
@@ -66,7 +66,7 @@ impl SimpleVault {
     /// Returns an error if the signer's code is not delegated to the implementation address,
     /// or if there is an RPC error.
     pub async fn new_with_implementation(
-        signer: Arc<dyn Signer>,
+        signer: Arc<dyn EcdsaSigner>,
         implementation: Address,
         provider: Arc<dyn NetworkEndpoint>,
     ) -> Result<Self, SimpleVaultError> {
@@ -83,7 +83,7 @@ impl SimpleVault {
     /// # Errors
     /// Returns an error if there is an RPC error or if the authorization cannot be signed.
     pub async fn authorize_implementation(
-        signer: &dyn Signer,
+        signer: &dyn EcdsaSigner,
         implementation: Address,
         provider: &dyn NetworkEndpoint,
     ) -> Result<SignedAuthorization, SimpleVaultError> {

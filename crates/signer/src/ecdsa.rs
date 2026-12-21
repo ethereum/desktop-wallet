@@ -1,6 +1,7 @@
 use alloy_consensus::SignableTransaction;
 use alloy_dyn_abi::TypedData;
 use alloy_eips::eip7702::Authorization;
+use alloy_network::TxSigner;
 use alloy_primitives::{Address, B256, Signature, eip191_hash_message};
 
 use crate::SignerError;
@@ -35,7 +36,7 @@ pub trait EcdsaSigner: Send + Sync {
     /// Signs a transaction per its signature hash.
     async fn sign_transaction(
         &self,
-        tx: &dyn SignableTransaction<Signature>,
+        tx: &mut dyn SignableTransaction<Signature>,
     ) -> Result<Signature, SignerError> {
         self.sign_hash(&tx.signature_hash()).await
     }
@@ -49,5 +50,22 @@ pub trait EcdsaSigner: Send + Sync {
         authorization: &Authorization,
     ) -> Result<Signature, SignerError> {
         self.sign_hash(&authorization.signature_hash()).await
+    }
+}
+
+/// Lets an `Arc<dyn EcdsaSigner>` sign for an alloy `EthereumWallet`.
+#[async_trait::async_trait]
+impl TxSigner<Signature> for dyn EcdsaSigner {
+    fn address(&self) -> Address {
+        EcdsaSigner::address(self)
+    }
+
+    async fn sign_transaction(
+        &self,
+        tx: &mut dyn SignableTransaction<Signature>,
+    ) -> alloy_signer::Result<Signature> {
+        EcdsaSigner::sign_transaction(self, tx)
+            .await
+            .map_err(alloy_signer::Error::other)
     }
 }

@@ -4,24 +4,23 @@ use alloy_node_bindings::{Anvil, AnvilInstance};
 use alloy_primitives::{Address, Bytes, U256, bytes};
 use alloy_provider::{DynProvider, Provider, ProviderBuilder};
 use alloy_signer::k256::ecdsa::SigningKey;
-use edw_core::{
-    broadcast::{prepare_call, submit_prepared},
-    signer::simple::SimpleSigner,
-};
+use edw_core::broadcast::{prepare_call, submit_prepared};
 use edw_network::SimpleNetworkEndpoint;
 use edw_primitives::Call;
+use edw_signer::EcdsaSigner;
+use edw_signer_private_key::PrivateKeySigner;
 
 const RECIPIENT: Address = Address::repeat_byte(0x42);
 const PRICED_ONLY: Address = Address::repeat_byte(0x43);
 
 fn connect(
     anvil: &AnvilInstance,
-) -> Result<(DynProvider, SimpleSigner), Box<dyn std::error::Error>> {
+) -> Result<(DynProvider, PrivateKeySigner), Box<dyn std::error::Error>> {
     let provider = ProviderBuilder::new()
         .connect_http(anvil.endpoint().parse()?)
         .erased();
     let key = SigningKey::from(anvil.first_key().clone());
-    Ok((provider, SimpleSigner::from_key(key)))
+    Ok((provider, PrivateKeySigner::from_signing_key(key)))
 }
 
 #[tokio::test]

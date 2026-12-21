@@ -15,12 +15,13 @@ use edw_core::{
         META_ADDRESS_PREFIX, Recipient, RecipientError, ResolvedRecipient,
         decode_meta_stealth_address_scheme_3,
     },
-    signer::Signer,
     stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
+    user_operation::SIMPLE_7702_DELEGATE,
     vault::address::DerivedAddress,
 };
 use edw_network::NetworkEndpoint;
 use edw_primitives::Call;
+use edw_signer::EcdsaSigner;
 use serde::Serialize;
 
 use crate::{
@@ -103,7 +104,7 @@ struct Source {
 }
 
 enum Payer {
-    Key(Arc<dyn Signer>),
+    Key(Arc<dyn EcdsaSigner>),
     /// Connected only to sign, so that a dry run needs no device.
     External(ExternalSignerRecord),
 }
@@ -536,7 +537,7 @@ async fn from_account(plan: &Plan<'_>, source: Source) -> Result<(), anyhow::Err
         declined();
         return Ok(());
     }
-    let signer: Arc<dyn Signer> = match payer {
+    let signer: Arc<dyn EcdsaSigner> = match payer {
         Payer::Key(signer) => signer,
         Payer::External(external) => {
             let device = connect_seed_device(&external).await?;
@@ -590,6 +591,7 @@ async fn from_account_batched(
     let submitted = submit_user_operation(
         plan.endpoint.as_ref(),
         signer.as_ref(),
+        SIMPLE_7702_DELEGATE,
         calls,
         &bundler_urls,
     )

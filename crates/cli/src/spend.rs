@@ -9,8 +9,9 @@ use edw_core::{
     instance::Instance,
     mnemonic::Mnemonic,
     profile::ProfileRecord,
-    signer::{Signer, simple::SimpleSigner},
 };
+use edw_signer::EcdsaSigner;
+use edw_signer_private_key::PrivateKeySigner;
 use zeroize::Zeroizing;
 
 use crate::{failure, input::Input};
@@ -18,7 +19,7 @@ use crate::{failure, input::Input};
 pub struct Account {
     pub index: u32,
     pub address: Address,
-    pub signer: Arc<dyn Signer>,
+    pub signer: Arc<dyn EcdsaSigner>,
 }
 
 #[derive(Args, Debug)]
@@ -78,7 +79,8 @@ pub fn account_at(
     profile_index: u32,
     index: u32,
 ) -> Result<Account, anyhow::Error> {
-    let signer = SimpleSigner::from_key(mnemonic.standard_address_key(index, profile_index)?);
+    let key = mnemonic.standard_address_key(index, profile_index)?;
+    let signer = PrivateKeySigner::from_signing_key(key);
     Ok(Account {
         index,
         address: signer.address(),

@@ -1,30 +1,21 @@
 use alloy_primitives::Address;
+use edw_signer::{EcdsaSigner, SignerError};
+use edw_signer_ledger::LEDGER_7702_DELEGATE;
 use kohaku_userop_kit::{
     Eip7702Auth, SignableUserOperation, SignedUserOperation,
     smart_account::SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08,
 };
 
-use crate::signer::{
-    Signer, SignerError,
-    ledger::{LEDGER_7702_DELEGATE, LEDGER_SIGNER_TAG},
-};
+/// The `Simple7702Account` deployment a signer delegates to unless it is limited to another.
+pub const SIMPLE_7702_DELEGATE: Address = SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08;
 
-/// The `Simple7702Account` implementation `signer` can authorize a delegation to.
+/// The implementation for an account whose signer can authorize `delegate`, keeping a `current`
+/// delegation to either `Simple7702Account` deployment.
 #[must_use]
-pub fn delegate_for(signer: &dyn Signer) -> Address {
-    if signer.tag() == LEDGER_SIGNER_TAG {
-        LEDGER_7702_DELEGATE
-    } else {
-        SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08
-    }
-}
-
-/// The implementation for `signer`'s account, keeping a `current` delegation to either deployment.
-#[must_use]
-pub fn implementation(current: Option<Address>, signer: &dyn Signer) -> Address {
+pub fn implementation(current: Option<Address>, delegate: Address) -> Address {
     match current {
-        Some(delegate) if is_simple_7702(delegate) => delegate,
-        _ => delegate_for(signer),
+        Some(current) if is_simple_7702(current) => current,
+        _ => delegate,
     }
 }
 
@@ -38,7 +29,7 @@ fn is_simple_7702(delegate: Address) -> bool {
 /// Returns the signer's error, [`SignerError::Rejected`] when it is declined on the signer.
 pub async fn sign(
     operation: &SignableUserOperation,
-    signer: &dyn Signer,
+    signer: &dyn EcdsaSigner,
 ) -> Result<SignedUserOperation, SignerError> {
     let mut operation = operation.clone();
     if let Eip7702Auth::Unsigned(authorization) = &operation.user_op.authorization {
@@ -59,15 +50,15 @@ mod tests {
     use alloy_eips::eip7702::Authorization;
     use alloy_primitives::U256;
     use alloy_signer::k256::ecdsa::SigningKey;
+    use edw_signer_private_key::PrivateKeySigner;
     use kohaku_userop_kit::{ENTRY_POINT_08, UserOperation};
 
     use super::*;
-    use crate::signer::simple::SimpleSigner;
 
     const CHAIN_ID: u64 = 11_155_111;
 
-    fn signer() -> SimpleSigner {
-        SimpleSigner::from_key(SigningKey::from_slice(&[7; 32]).unwrap())
+    fn signer() -> PrivateKeySigner {
+        PrivateKeySigner::from_signing_key(SigningKey::from_slice(&[7; 32]).unwrap())
     }
 
     fn operation(sender: Address) -> SignableUserOperation {

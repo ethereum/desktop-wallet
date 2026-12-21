@@ -5,12 +5,10 @@ use alloy_primitives::{Address, Bytes, U256};
 use alloy_provider::{Provider, ProviderBuilder};
 use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::sol;
-use edw_core::{
-    executor::{Executor, simple::SimpleExecutor},
-    signer::{Signer, simple::SimpleSigner},
-};
+use edw_core::executor::{Executor, simple::SimpleExecutor};
 use edw_network::{NetworkEndpoint, SimpleNetworkEndpoint};
 use edw_primitives::Call;
+use edw_signer::EcdsaSigner;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -51,8 +49,10 @@ async fn test_simple_executor() -> Result<(), Box<dyn std::error::Error>> {
         "Deployed SimpleDelegate contract at: {:?}",
         delegate_address
     );
-    let executor_signer: Arc<dyn Signer> =
-        Arc::new(SimpleSigner::from_key(executor_signer.credential().clone()));
+    let executor_signer: Arc<dyn EcdsaSigner> =
+        Arc::new(edw_signer_private_key::PrivateKeySigner::from_signing_key(
+            executor_signer.credential().clone(),
+        ));
     let executor = SimpleExecutor::new_with_implementation(
         executor_signer,
         delegate_address,
