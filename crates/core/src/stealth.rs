@@ -2,13 +2,12 @@
 
 use alloy_primitives::{Address, U256};
 use edw_network::{Network, NetworkEndpoint};
+use edw_primitives::Call;
 use kohaku_stealth::{
     contracts::{Deployment, announce, register_keys},
     provider::{ContractError, StealthProviderExt},
     scheme3::{Announcement, MetaAddress, SchemeId3, StealthScheme, StealthSchemeError},
 };
-
-use crate::call::Call;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StealthError {

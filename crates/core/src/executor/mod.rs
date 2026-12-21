@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use alloy_primitives::{Address, B256};
-
-use crate::call::Call;
+use edw_primitives::Call;
 
 pub mod simple;
 

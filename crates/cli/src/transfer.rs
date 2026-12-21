@@ -8,7 +8,6 @@ use edw_core::{
         simulate_transfer, transfer_call,
     },
     broadcast::{PreparedTransaction, prepare_call, submit_prepared, submit_user_operation},
-    call::Call,
     external_signer::ExternalSignerRecord,
     instance::Instance,
     profile::ProfileRecord,
@@ -21,6 +20,7 @@ use edw_core::{
     vault::address::DerivedAddress,
 };
 use edw_network::NetworkEndpoint;
+use edw_primitives::Call;
 use serde::Serialize;
 
 use crate::{

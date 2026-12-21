@@ -245,7 +245,7 @@ impl Instance {
 
 #[cfg(test)]
 mod tests {
-    use edw_network::NetworkId;
+    use edw_primitives::NetworkId;
 
     use super::*;
     use crate::{mnemonic::MnemonicError, profile::ProfileError};

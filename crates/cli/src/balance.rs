@@ -3,13 +3,14 @@ use std::{fmt, sync::Arc};
 use alloy_primitives::U256;
 use clap::Args;
 use edw_core::{
-    asset::{AssetId, NATIVE_DECIMALS, format_amount},
+    asset::{NATIVE_DECIMALS, format_amount},
     balance::{self, AssetTotals, VaultBalances},
     instance::{Instance, InstanceError},
     profile::ProfileRecord,
     vault::{Balance, Vault, VaultRecord, Visibility},
 };
 use edw_network::NetworkEndpoint;
+use edw_primitives::AssetId;
 use serde::Serialize;
 
 use crate::{
@@ -103,12 +104,12 @@ struct BalanceReport {
 }
 
 impl Asset {
-    fn native(symbol: String) -> Self {
+    fn native(symbol: String, chain_id: u64) -> Self {
         Self {
             symbol,
             address: None,
             decimals: NATIVE_DECIMALS,
-            id: AssetId::Native,
+            id: AssetId::Native { chain_id },
         }
     }
 
@@ -143,13 +144,18 @@ impl BalanceArgs {
         let profile = self.profile.resolve(&instance, global.input()).await?;
 
         let erc20s = instance.profile_erc20s(&profile).await?;
+        let network = instance.network();
+        let chain_id = network.id.0;
         let assets: Vec<Asset> =
-            std::iter::once(Asset::native(instance.network().native_asset.clone()))
+            std::iter::once(Asset::native(network.native_asset.clone(), chain_id))
                 .chain(erc20s.into_iter().map(|erc20| Asset {
                     symbol: erc20.symbol,
                     address: Some(erc20.address.to_string()),
                     decimals: erc20.decimals,
-                    id: AssetId::Erc20(erc20.address),
+                    id: AssetId::Erc20 {
+                        chain_id,
+                        address: erc20.address,
+                    },
                 }))
                 .collect();
         let ids: Vec<AssetId> = assets.iter().map(|asset| asset.id.clone()).collect();
@@ -374,7 +380,7 @@ mod tests {
             visibility: Visibility::Public,
             balances: Err(VaultError::Other("unreadable".into())),
         }];
-        let rows = vault_rows(&[Asset::native("eth".to_string())], &read, &[]).unwrap();
+        let rows = vault_rows(&[Asset::native("eth".to_string(), 1)], &read, &[]).unwrap();
         assert!(matches!(rows[0].status, VaultStatus::Unavailable));
         assert!(rows[0].error.is_some());
     }
@@ -385,7 +391,7 @@ mod tests {
             record: VaultRecord::new("no-such-vault"),
             error: InstanceError::UnknownVaultTag("no-such-vault".to_string()),
         }];
-        let rows = vault_rows(&[Asset::native("eth".to_string())], &[], &unbuilt).unwrap();
+        let rows = vault_rows(&[Asset::native("eth".to_string(), 1)], &[], &unbuilt).unwrap();
         assert!(matches!(rows[0].status, VaultStatus::Unavailable));
         assert_eq!(
             (rows[0].tag.as_str(), &rows[0].visibility),

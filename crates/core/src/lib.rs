@@ -2,7 +2,6 @@ pub mod asset;
 pub mod balance;
 pub mod broadcast;
 pub mod bundler;
-pub mod call;
 pub mod delegate;
 pub mod executor;
 pub mod external_signer;

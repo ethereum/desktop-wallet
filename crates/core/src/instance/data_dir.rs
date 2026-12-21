@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use edw_network::NetworkId;
+use edw_primitives::NetworkId;
 
 /// The directory that holds one wallet instance per network.
 #[derive(Debug, Clone, PartialEq, Eq)]

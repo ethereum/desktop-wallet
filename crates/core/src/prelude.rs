@@ -1,8 +1,7 @@
 pub use edw_network::{NetworkEndpoint, SimpleNetworkEndpoint};
+pub use edw_primitives::{AssetId, Call};
 
 pub use crate::{
-    asset::AssetId,
-    call::Call,
     executor::{Executor, ExecutorError},
     vault::{Vault, VaultError},
 };

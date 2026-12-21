@@ -107,8 +107,8 @@ impl Vault for SimpleVault {
 
     async fn balance(&self, asset: &AssetId) -> Result<Balance, VaultError> {
         let amount = match asset {
-            AssetId::Native => self.balance_native().await?,
-            AssetId::Erc20(token) => self.balance_erc20(*token).await?,
+            AssetId::Native { .. } => self.balance_native().await?,
+            AssetId::Erc20 { address: token, .. } => self.balance_erc20(*token).await?,
         };
         Ok(Balance::spendable(amount))
     }
@@ -122,8 +122,8 @@ impl SimpleVault {
         amount: U256,
     ) -> Result<Vec<Call>, VaultError> {
         let calls = match asset {
-            AssetId::Native => self.deposit_native(amount),
-            AssetId::Erc20(token) => self.deposit_erc20(*token, amount),
+            AssetId::Native { .. } => self.deposit_native(amount),
+            AssetId::Erc20 { address: token, .. } => self.deposit_erc20(*token, amount),
         };
         Ok(calls)
     }
@@ -135,8 +135,10 @@ impl SimpleVault {
         amount: U256,
     ) -> Result<Vec<Call>, VaultError> {
         let calls = match asset {
-            AssetId::Native => self.withdraw_native(to, amount).await?,
-            AssetId::Erc20(token) => self.withdraw_erc20(to, *token, amount).await?,
+            AssetId::Native { .. } => self.withdraw_native(to, amount).await?,
+            AssetId::Erc20 { address: token, .. } => {
+                self.withdraw_erc20(to, *token, amount).await?
+            }
         };
         Ok(calls)
     }

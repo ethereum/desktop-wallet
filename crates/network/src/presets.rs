@@ -1,13 +1,13 @@
-use strum::{Display, EnumIter, EnumString, IntoEnumIterator};
+use edw_primitives::NetworkId;
+use strum::{EnumIter, IntoEnumIterator};
 
-use crate::{Network, NetworkId};
+use crate::Network;
 
 /// A network known by name. Mainnet and Sepolia start on a public RPC; any other network waits
 /// for one the user adds.
 ///
 /// An instance opens for any [`NetworkId`], with or without a preset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumIter, EnumString)]
-#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter)]
 pub enum NetworkPreset {
     Mainnet,
     Sepolia,
@@ -23,9 +23,9 @@ impl NetworkPreset {
     #[must_use]
     pub const fn network_id(self) -> NetworkId {
         match self {
-            Self::Mainnet => NetworkId(1),
-            Self::Sepolia => NetworkId(11_155_111),
-            Self::Local => NetworkId(31_337),
+            Self::Mainnet => NetworkId::MAINNET,
+            Self::Sepolia => NetworkId::SEPOLIA,
+            Self::Local => NetworkId::LOCAL,
         }
     }
 

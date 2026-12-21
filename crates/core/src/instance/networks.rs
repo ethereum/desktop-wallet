@@ -96,7 +96,7 @@ impl Instance {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use edw_network::NetworkId;
+    use edw_primitives::NetworkId;
 
     #[tokio::test]
     async fn a_mainnet_instance_starts_with_publicnode_when_asked() {
