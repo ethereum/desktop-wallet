@@ -2,6 +2,8 @@
 
 A read-only vault for an Ethereum address.
 
+## Example
+
 ```rust,no_run
 use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;

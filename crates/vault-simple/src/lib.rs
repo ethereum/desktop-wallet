@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 use std::sync::Arc;
 
 use alloy_primitives::{Address, Bytes, U256};
@@ -16,9 +18,9 @@ sol!(
     }
 );
 
-/// `SimpleVault` is a basic [`Vault`] implementation that uses a signer-based wallet
-/// to store and transfer assets through its address. It uses the`SimpleDelegate`
-/// contract to allow the signer to authorize vault transactions for withdrawals.
+/// A read-write [`Vault`] for an Ethereum `SmartAccount`.
+///
+/// Uses the `SimpleDelegate` contract to authorize transactions.
 pub struct SimpleVault {
     delegate: SimpleDelegate,
     provider: Arc<dyn NetworkEndpoint>,
@@ -38,10 +40,6 @@ pub enum SimpleVaultError {
 
 impl SimpleVault {
     /// Creates a new `SimpleVault` instance with the given signer and provider.
-    ///
-    /// # Errors
-    /// Returns an error if the signer's address is not delegated to the `SimpleVault`
-    /// implementation contract.
     pub async fn new(
         signer: Arc<dyn EcdsaSigner>,
         provider: Arc<dyn NetworkEndpoint>,
@@ -49,11 +47,7 @@ impl SimpleVault {
         Self::new_with_implementation(signer, SIMPLE_DELEGATE_ADDRESS, provider).await
     }
 
-    /// Returns a 7702 delegation authorization for the `SimpleVault` contract. The caller
-    /// submits it; this does not check whether the address is already delegated.
-    ///
-    /// # Errors
-    /// Returns an error if an RPC call fails or if the authorization cannot be signed.
+    /// Returns a 7702 authorization for the `SimpleVault` contract.
     pub async fn authorization(
         signer: &dyn EcdsaSigner,
         provider: &dyn NetworkEndpoint,
@@ -62,10 +56,6 @@ impl SimpleVault {
     }
 
     /// Creates a new `SimpleVault` instance.
-    ///
-    /// # Errors
-    /// Returns an error if the signer's code is not delegated to the implementation address,
-    /// or if there is an RPC error.
     pub async fn new_with_implementation(
         signer: Arc<dyn EcdsaSigner>,
         implementation: Address,
