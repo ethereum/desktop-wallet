@@ -199,8 +199,8 @@ pub async fn submit_batch(
         let auth_nonce = endpoint.transaction_count(context.address()).await?;
         let auth = SimpleDelegate::authorize_implementation(
             context.as_ref(),
+            U256::from(network_id),
             auth_nonce,
-            endpoint,
             SIMPLE_DELEGATE_ADDRESS,
         )
         .await?;
@@ -217,10 +217,11 @@ async fn authorize_self(
     signer: &Arc<dyn EcdsaSigner>,
 ) -> Result<(), BroadcastError> {
     let nonce = endpoint.transaction_count(signer.address()).await? + 1;
+    let network_id = endpoint.network_id().await?;
     let auth = SimpleDelegate::authorize_implementation(
         signer.as_ref(),
+        U256::from(network_id),
         nonce,
-        endpoint,
         SIMPLE_DELEGATE_ADDRESS,
     )
     .await?;

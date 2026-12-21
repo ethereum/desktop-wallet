@@ -91,20 +91,14 @@ impl SimpleDelegate {
     }
 
     /// Returns a signed 7702 authorization for the given implementation address.
-    ///
-    /// # Errors
-    /// Returns an error if an RPC error occurs or if the signer fails to sign
-    /// the authorization.
     pub async fn authorize_implementation(
         signer: &dyn EcdsaSigner,
+        network_id: U256,
         nonce: u64,
-        provider: &dyn NetworkEndpoint,
         implementation: Address,
     ) -> Result<SignedAuthorization, SimpleDelegateError> {
-        let network_id = provider.network_id().await?;
-
         let authorization = Authorization {
-            chain_id: U256::from(network_id),
+            chain_id: network_id,
             address: implementation,
             nonce,
         };

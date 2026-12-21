@@ -78,20 +78,21 @@ impl SimpleVault {
         Ok(Self { delegate, provider })
     }
 
-    /// Submits the 7702 authorization transaction on-chain if the delegate is not already authorized
-    /// for the signer's address.
-    ///
-    /// # Errors
-    /// Returns an error if there is an RPC error or if the authorization cannot be signed.
+    /// Returns a 7702 authorization for the given implementation address.
     pub async fn authorize_implementation(
         signer: &dyn EcdsaSigner,
         implementation: Address,
         provider: &dyn NetworkEndpoint,
     ) -> Result<SignedAuthorization, SimpleVaultError> {
         let nonce = provider.transaction_count(signer.address()).await?;
-        let auth =
-            SimpleDelegate::authorize_implementation(signer, nonce, provider, implementation)
-                .await?;
+        let network_id = provider.network_id().await?;
+        let auth = SimpleDelegate::authorize_implementation(
+            signer,
+            U256::from(network_id),
+            nonce,
+            implementation,
+        )
+        .await?;
         Ok(auth)
     }
 }

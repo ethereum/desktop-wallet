@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use alloy_network::{
     EthereumWallet, NetworkTransactionBuilder, TransactionBuilder, TransactionBuilder7702, TxSigner,
 };
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_eth::TransactionRequest;
 use edw_executor::{CallId, CallReceipt, Executor, ExecutorError};
 use edw_network::{NetworkEndpoint, NetworkEndpointError};
@@ -96,10 +96,11 @@ impl SimpleExecutor {
 
         //? nonce + 1 to account for the authorization transaction
         let nonce = provider.transaction_count(delegator).await? + 1;
+        let network_id = provider.network_id().await?;
         let auth = SimpleDelegate::authorize_implementation(
             signer.as_ref(),
+            U256::from(network_id),
             nonce,
-            provider,
             implementation,
         )
         .await?;
