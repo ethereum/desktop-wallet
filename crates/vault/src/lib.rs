@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use alloy_primitives::{Address, U256};
+use alloy_primitives::U256;
+use edw_primitives::AssetId;
 
 /// Ethereum vault.
 ///
@@ -13,14 +14,6 @@ pub trait Vault: Send + Sync {
 
     /// Returns the vault's holdings of the given asset.
     async fn balance(&self, asset: &AssetId) -> Result<U256, VaultError>;
-}
-
-// TODO: Move me into the common core crate once it's available.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum AssetId {
-    Native { chain_id: u64 },
-    Erc20 { chain_id: u64, address: Address },
 }
 
 #[derive(Debug, thiserror::Error)]

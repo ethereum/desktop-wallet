@@ -1,9 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 use alloy_primitives::{Address, B256};
-pub use call::Call;
-
-mod call;
+use edw_primitives::Call;
 
 /// Ethereum call executor.
 #[async_trait::async_trait]

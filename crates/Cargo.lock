@@ -2648,7 +2648,16 @@ dependencies = [
  "alloy-eips",
  "alloy-primitives",
  "async-trait",
+ "edw-primitives",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "edw-primitives"
+version = "0.0.1"
+dependencies = [
+ "alloy-primitives",
+ "serde",
 ]
 
 [[package]]
@@ -2684,6 +2693,7 @@ dependencies = [
  "alloy-eips",
  "alloy-primitives",
  "async-trait",
+ "edw-primitives",
  "serde",
  "thiserror 2.0.21",
 ]
