@@ -7,13 +7,13 @@ use alloy_provider::{Provider, ProviderBuilder};
 use alloy_rpc_types_eth::TransactionRequest;
 use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::sol;
-use edw_core::{
-    executor::{Executor, simple::SimpleExecutor},
-    vault::{Vault, simple::SimpleVault},
-};
+use edw_executor::Executor;
+use edw_executor_simple::SimpleExecutor;
 use edw_network::{NetworkEndpoint, SimpleNetworkEndpoint};
 use edw_primitives::AssetId;
 use edw_signer::EcdsaSigner;
+use edw_vault::Vault;
+use edw_vault_simple::SimpleVault;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -100,7 +100,7 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
     info!("Verifying balance after deposit...");
     let balance = vault.balance(&deposit_asset).await?;
     assert_eq!(
-        balance.spendable, deposit_amount,
+        balance, deposit_amount,
         "Expected vault balance to match deposited amount"
     );
     info!("Withdrawing from the vault...");
@@ -118,7 +118,7 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
     info!("Verifying balance after withdrawal...");
     let balance_after_withdrawal = vault.balance(&deposit_asset).await?;
     assert_eq!(
-        balance_after_withdrawal.spendable,
+        balance_after_withdrawal,
         deposit_amount - withdraw_amount,
         "Expected vault balance to match after withdrawal"
     );

@@ -11,6 +11,7 @@ alloy-primitives.workspace = true
 async-trait.workspace = true
 edw-primitives.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

@@ -1,18 +1,17 @@
 use std::sync::Arc;
 
 use alloy_primitives::{Address, U256};
-use edw_network::NetworkEndpointError;
-pub use record::DerivedAddress;
+use alloy_rpc_types_eth::TransactionRequest;
+use alloy_sol_types::{SolCall, sol};
+use edw_network::{NetworkEndpoint, NetworkEndpointError};
+use edw_primitives::AssetId;
+use edw_vault::{Vault, VaultError, Visibility};
 
-use crate::{
-    asset::{self, AssetError},
-    prelude::*,
-    vault::{Balance, Visibility},
-};
-
-mod record;
-
-pub const ADDRESS_VAULT_TAG: &str = "address";
+sol!(
+    contract Erc20 {
+        function balanceOf(address) external view returns (uint256);
+    }
+);
 
 /// A [`Vault`] for one plain address: it reads balances and holds no key.
 pub struct AddressVault {
@@ -22,8 +21,8 @@ pub struct AddressVault {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AddressVaultError {
-    #[error(transparent)]
-    Asset(#[from] AssetError),
+    #[error("{0} returned no valid balanceOf(); it may not be an ERC-20")]
+    NoBalance(Address),
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
 }
@@ -35,27 +34,35 @@ impl AddressVault {
     }
 
     async fn amount(&self, asset: &AssetId) -> Result<U256, AddressVaultError> {
-        Ok(match asset {
-            AssetId::Native { .. } => self.provider.balance(self.address).await?,
-            AssetId::Erc20 { address: token, .. } => {
-                asset::erc20_balance(self.provider.as_ref(), *token, self.address).await?
-            }
-        })
+        match asset {
+            AssetId::Native { .. } => Ok(self.provider.balance(self.address).await?),
+            AssetId::Erc20 { address: token, .. } => self.erc20_amount(*token).await,
+        }
+    }
+
+    async fn erc20_amount(&self, token: Address) -> Result<U256, AddressVaultError> {
+        let call = Erc20::balanceOfCall::new((self.address,));
+        let data = self
+            .provider
+            .call(
+                TransactionRequest::default()
+                    .to(token)
+                    .input(call.abi_encode().into()),
+            )
+            .await?;
+        Erc20::balanceOfCall::abi_decode_returns(&data)
+            .map_err(|_| AddressVaultError::NoBalance(token))
     }
 }
 
 #[async_trait::async_trait]
 impl Vault for AddressVault {
-    fn tag(&self) -> &'static str {
-        ADDRESS_VAULT_TAG
-    }
-
     fn visibility(&self) -> Visibility {
         Visibility::Public
     }
 
-    async fn balance(&self, asset: &AssetId) -> Result<Balance, VaultError> {
-        Ok(Balance::spendable(self.amount(asset).await?))
+    async fn balance(&self, asset: &AssetId) -> Result<U256, VaultError> {
+        Ok(self.amount(asset).await?)
     }
 }
 
@@ -83,7 +90,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_native_balance_is_spendable() {
+    async fn a_native_balance_is_read_from_the_address() {
         let asserter = Asserter::new();
         asserter.push_success(&U256::from(7));
 
@@ -92,7 +99,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(balance, Balance::spendable(U256::from(7)));
+        assert_eq!(balance, U256::from(7));
     }
 
     #[tokio::test]
@@ -111,6 +118,6 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(balance, Balance::spendable(U256::from(9)));
+        assert_eq!(balance, U256::from(9));
     }
 }

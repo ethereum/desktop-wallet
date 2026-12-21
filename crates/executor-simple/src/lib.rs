@@ -5,17 +5,12 @@ use alloy_network::{
 };
 use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::TransactionRequest;
-use edw_network::NetworkEndpointError;
+use edw_executor::{CallId, CallReceipt, Executor, ExecutorError};
+use edw_network::{NetworkEndpoint, NetworkEndpointError};
+use edw_primitives::Call;
 use edw_signer::EcdsaSigner;
+use edw_simple_delegate::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError};
 use tracing::info;
-
-use crate::{
-    delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError},
-    executor::{CallId, CallReceipt, Executor, ExecutorError},
-    prelude::*,
-};
-
-const SIMPLE_EXECUTOR_TAG: &str = "simple-executor";
 
 /// The delegate refuses to build until the delegation is on-chain.
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -136,10 +131,6 @@ impl SimpleExecutor {
 
 #[async_trait::async_trait]
 impl Executor for SimpleExecutor {
-    fn tag(&self) -> &'static str {
-        SIMPLE_EXECUTOR_TAG
-    }
-
     fn address(&self) -> Address {
         self.delegate.address()
     }

@@ -1,0 +1,28 @@
+[package]
+name = "edw-simple-delegate"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+alloy-dyn-abi = { workspace = true, features = ["eip712"] }
+alloy-eips.workspace = true
+alloy-primitives.workspace = true
+alloy-rpc-types-eth.workspace = true
+alloy-sol-types.workspace = true
+edw-network.workspace = true
+edw-primitives.workspace = true
+edw-signer.workspace = true
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+alloy-contract.workspace = true
+alloy-node-bindings.workspace = true
+alloy-provider.workspace = true
+alloy-signer-local.workspace = true
+alloy-sol-types = { workspace = true, features = ["json"] }
+tokio.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[lints]
+workspace = true

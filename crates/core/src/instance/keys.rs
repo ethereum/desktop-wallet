@@ -5,7 +5,7 @@ use crate::{
     asset::{Erc20Asset, ProfileAssets},
     keyring::Keyring,
     profile::{ProfileIndex, ProfileRecord},
-    vault::{VaultRecord, address::DerivedAddress},
+    vault::{DerivedAddress, VaultRecord},
 };
 
 pub const NETWORK: Key<Network> = Key::new("network");
