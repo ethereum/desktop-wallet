@@ -31,7 +31,6 @@ impl RedbBackend {
     /// - If a file already exists at the specified path, it will be opened.
     ///
     /// Returns an error if the database cannot be created or opened.
-    #[must_use]
     pub fn open(path: impl AsRef<Path>) -> Result<Self, BackendError> {
         let db = Database::create(path).map_err(BackendError::new)?;
         let db = Arc::new(db);
@@ -45,6 +44,7 @@ impl RedbBackend {
             clippy::expect_used,
             reason = "In-memory database creation is infallible"
         )]
+        #[expect(clippy::missing_panics_doc)]
         let db = Database::builder()
             .create_with_backend(InMemoryBackend::new())
             .expect("In-memory database creation failed");
