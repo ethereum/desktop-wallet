@@ -96,7 +96,8 @@ impl Instance {
 mod tests {
     use alloy_primitives::{Bytes, U64, U256};
     use alloy_transport::mock::Asserter;
-    use edw_network::{NetworkId, test_support::mocked_provider};
+    use edw_network::test_support::mocked_provider;
+    use edw_primitives::NetworkId;
 
     use super::*;
 

@@ -2666,6 +2666,7 @@ dependencies = [
  "alloy-rpc-types-eth",
  "alloy-transport",
  "async-trait",
+ "edw-primitives",
  "reqwest 0.13.5",
  "serde",
  "strum",
@@ -2679,6 +2680,7 @@ version = "0.0.1"
 dependencies = [
  "alloy-primitives",
  "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

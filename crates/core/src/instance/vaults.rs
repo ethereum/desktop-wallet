@@ -179,7 +179,8 @@ async fn stored_indices(
 mod tests {
     use alloy_primitives::Address;
     use alloy_transport::mock::Asserter;
-    use edw_network::{NetworkId, test_support::mocked_provider};
+    use edw_network::test_support::mocked_provider;
+    use edw_primitives::NetworkId;
     use zeroize::Zeroizing;
 
     use super::*;

@@ -81,7 +81,7 @@ fn normalize_url(url: &str) -> Result<String, InstanceError> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use edw_network::NetworkId;
+    use edw_primitives::NetworkId;
 
     use super::super::Instance;
     use crate::instance::InstanceError;

@@ -12,8 +12,8 @@ use alloy_primitives::{
 };
 use alloy_rpc_types_eth::TransactionRequest;
 use alloy_sol_types::{SolCall, sol};
-use edw_network::{NetworkEndpoint, NetworkEndpointError, NetworkId};
-use edw_primitives::Call;
+use edw_network::{NetworkEndpoint, NetworkEndpointError};
+use edw_primitives::{Call, NetworkId};
 use serde::{Deserialize, Serialize};
 
 sol!(

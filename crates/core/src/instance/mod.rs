@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 pub use address::FreshAddress;
 pub use data_dir::DataDir;
-use edw_network::{Network, NetworkEndpointError, NetworkId};
+use edw_network::{Network, NetworkEndpointError};
+use edw_primitives::NetworkId;
 use edw_store::{BackendError, Store, StoreError};
 use edw_store_redb::RedbBackend;
 use uuid::Uuid;
