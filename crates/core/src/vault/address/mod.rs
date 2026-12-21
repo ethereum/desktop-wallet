@@ -36,8 +36,8 @@ impl AddressVault {
 
     async fn amount(&self, asset: &AssetId) -> Result<U256, AddressVaultError> {
         Ok(match asset {
-            AssetId::Native => self.provider.balance(self.address).await?,
-            AssetId::Erc20(token) => {
+            AssetId::Native { .. } => self.provider.balance(self.address).await?,
+            AssetId::Erc20 { address: token, .. } => {
                 asset::erc20_balance(self.provider.as_ref(), *token, self.address).await?
             }
         })
@@ -87,7 +87,10 @@ mod tests {
         let asserter = Asserter::new();
         asserter.push_success(&U256::from(7));
 
-        let balance = vault(&asserter).balance(&AssetId::Native).await.unwrap();
+        let balance = vault(&asserter)
+            .balance(&AssetId::Native { chain_id: 1 })
+            .await
+            .unwrap();
 
         assert_eq!(balance, Balance::spendable(U256::from(7)));
     }
@@ -101,7 +104,10 @@ mod tests {
         ));
 
         let balance = vault(&asserter)
-            .balance(&AssetId::Erc20(TOKEN))
+            .balance(&AssetId::Erc20 {
+                chain_id: 1,
+                address: TOKEN,
+            })
             .await
             .unwrap();
 

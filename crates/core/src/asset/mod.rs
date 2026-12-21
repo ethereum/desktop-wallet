@@ -13,9 +13,8 @@ use alloy_primitives::{
 use alloy_rpc_types_eth::TransactionRequest;
 use alloy_sol_types::{SolCall, sol};
 use edw_network::{NetworkEndpoint, NetworkEndpointError, NetworkId};
+use edw_primitives::Call;
 use serde::{Deserialize, Serialize};
-
-use crate::call::Call;
 
 sol!(
     contract Erc20 {
@@ -29,12 +28,6 @@ sol!(
 /// Decimals of the native asset, whose balances are read in wei.
 pub const NATIVE_DECIMALS: u8 = 18;
 const UNKNOWN_SYMBOL: &str = "UNKNOWN";
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum AssetId {
-    Native,
-    Erc20(Address),
-}
 
 /// An ERC-20 with the metadata needed to display its amounts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,18 +65,6 @@ pub enum AssetError {
     NotTracked(Address),
     #[error("{0} would refuse this transfer: a simulated transfer() returned false")]
     TransferRefused(Address),
-}
-
-impl AssetId {
-    #[must_use]
-    pub fn native() -> Self {
-        AssetId::Native
-    }
-
-    #[must_use]
-    pub fn erc20(address: Address) -> Self {
-        AssetId::Erc20(address)
-    }
 }
 
 impl Erc20Asset {

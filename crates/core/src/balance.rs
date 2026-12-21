@@ -1,11 +1,9 @@
 //! Balances held across a profile's vaults.
 
+use edw_primitives::AssetId;
 use futures::future::{join_all, try_join_all};
 
-use crate::{
-    asset::AssetId,
-    vault::{Balance, Vault, VaultError, Visibility},
-};
+use crate::vault::{Balance, Vault, VaultError, Visibility};
 
 /// One vault's balance of each asset, in the order of the assets passed to [`read`].
 #[derive(Debug)]
@@ -94,8 +92,8 @@ mod tests {
 
         async fn balance(&self, asset: &AssetId) -> Result<Balance, VaultError> {
             Ok(Balance::spendable(U256::from(match asset {
-                AssetId::Native => self.native,
-                AssetId::Erc20(_) => self.token,
+                AssetId::Native { .. } => self.native,
+                AssetId::Erc20 { .. } => self.token,
             })))
         }
     }
@@ -141,7 +139,17 @@ mod tests {
             native: 1,
             token: 2,
         })];
-        let read = read(&vaults, &[AssetId::Erc20(TOKEN), AssetId::Native]).await;
+        let read = read(
+            &vaults,
+            &[
+                AssetId::Erc20 {
+                    chain_id: 1,
+                    address: TOKEN,
+                },
+                AssetId::Native { chain_id: 1 },
+            ],
+        )
+        .await;
         assert_eq!(
             read[0].balances.as_ref().unwrap(),
             &[spendable(2), spendable(1)]
@@ -157,7 +165,7 @@ mod tests {
                 token: 2,
             }),
         ];
-        let read = read(&vaults, &[AssetId::Native]).await;
+        let read = read(&vaults, &[AssetId::Native { chain_id: 1 }]).await;
         assert!(read[0].balances.is_err());
         assert_eq!(read[1].balances.as_ref().unwrap(), &[spendable(1)]);
     }

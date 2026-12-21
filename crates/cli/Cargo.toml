@@ -10,6 +10,7 @@ alloy-primitives = { workspace = true }
 clap-verbosity-flag = { workspace = true }
 edw-core = { workspace = true }
 edw-network = { workspace = true }
+edw-primitives = { workspace = true }
 edw-store = { workspace = true }
 libc = "0.2"
 rpassword = { workspace = true }

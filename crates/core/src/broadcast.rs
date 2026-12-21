@@ -15,7 +15,6 @@ use kohaku_userop_kit::{
 
 use crate::{
     bundler::{BundlerList, BundlerListError, Url},
-    call::Call,
     delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate},
     prelude::*,
     signer::{Signer, SignerError},

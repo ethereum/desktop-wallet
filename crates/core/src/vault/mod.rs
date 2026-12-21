@@ -1,8 +1,7 @@
 use alloy_primitives::U256;
+use edw_primitives::AssetId;
 pub use record::VaultRecord;
 use serde::Serialize;
-
-use crate::asset::AssetId;
 
 pub mod address;
 mod record;

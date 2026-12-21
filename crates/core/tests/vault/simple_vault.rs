@@ -8,12 +8,12 @@ use alloy_rpc_types_eth::TransactionRequest;
 use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::sol;
 use edw_core::{
-    asset::AssetId,
     executor::{Executor, simple::SimpleExecutor},
     signer::{Signer, simple::SimpleSigner},
     vault::{Vault, simple::SimpleVault},
 };
 use edw_network::{NetworkEndpoint, SimpleNetworkEndpoint};
+use edw_primitives::AssetId;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -84,7 +84,9 @@ async fn test_simple_vault() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     info!("Created SimpleVault");
     info!("Depositing into the vault...");
-    let deposit_asset = AssetId::Native;
+    let deposit_asset = AssetId::Native {
+        chain_id: anvil.chain_id(),
+    };
     let deposit_amount = U256::from(10000);
     let deposit_calls = vault.deposit(signer.address(), &deposit_asset, deposit_amount)?;
 

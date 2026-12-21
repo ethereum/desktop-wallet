@@ -9,7 +9,6 @@ use edw_network::NetworkEndpointError;
 use tracing::info;
 
 use crate::{
-    call::Call,
     delegate::simple::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError},
     executor::{CallId, CallReceipt, Executor, ExecutorError},
     prelude::*,

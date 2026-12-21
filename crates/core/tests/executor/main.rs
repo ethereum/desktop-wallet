@@ -6,11 +6,11 @@ use alloy_provider::{Provider, ProviderBuilder};
 use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::sol;
 use edw_core::{
-    call::Call,
     executor::{Executor, simple::SimpleExecutor},
     signer::{Signer, simple::SimpleSigner},
 };
 use edw_network::{NetworkEndpoint, SimpleNetworkEndpoint};
+use edw_primitives::Call;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 

@@ -4,12 +4,12 @@ use alloy_primitives::{Address, Bytes, U256};
 use alloy_provider::Provider;
 use edw_core::{
     broadcast::{prepare_call, submit_prepared, submit_user_operation},
-    call::Call,
     mnemonic::Mnemonic,
     signer::simple::SimpleSigner,
     stealth::{announce_call, get_registered_meta_address, new_announcement, register_keys_call},
 };
 use edw_network::SimpleNetworkEndpoint;
+use edw_primitives::Call;
 use futures::TryStreamExt;
 use kohaku_fork_kit::Fork;
 use kohaku_stealth::{
