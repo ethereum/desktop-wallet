@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 use std::sync::Arc;
 
 use alloy_primitives::{Address, U256};
@@ -13,7 +15,7 @@ sol!(
     }
 );
 
-/// A [`Vault`] for one plain address: it reads balances and holds no key.
+/// A view-only [`Vault`] for an Ethereum address.
 pub struct AddressVault {
     address: Address,
     provider: Arc<dyn NetworkEndpoint>,
@@ -21,7 +23,7 @@ pub struct AddressVault {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AddressVaultError {
-    #[error("{0} returned no valid balanceOf(); it may not be an ERC-20")]
+    #[error("{0} returned no valid balance")]
     NoBalance(Address),
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
