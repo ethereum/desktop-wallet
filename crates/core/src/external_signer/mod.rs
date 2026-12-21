@@ -12,7 +12,6 @@ use crate::{
     },
 };
 
-pub mod db;
 mod ledger;
 
 /// A connected device that holds a profile's seed, in place of its recovery phrase.

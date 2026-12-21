@@ -103,7 +103,7 @@ async fn view(
     sessions: &SessionFile,
     password: Option<&str>,
 ) -> Result<ConfigViewReport, anyhow::Error> {
-    let mut session = sessions.load_if_present().await;
+    let mut session = sessions.load_if_present();
     let mut instance = None;
     if let Some(held) = &session
         && held.data_dir == data_dir.path()

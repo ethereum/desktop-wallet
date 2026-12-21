@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use alloy_consensus::SignableTransaction;
 use alloy_dyn_abi::TypedData;
 use alloy_eips::eip7702::Authorization;
@@ -8,27 +6,17 @@ use alloy_primitives::{Address, Signature};
 use alloy_signer::{SignerSync, k256::ecdsa::SigningKey};
 use alloy_signer_local::PrivateKeySigner;
 
-use crate::{
-    database::Database,
-    signer::{
-        Signer, SignerError,
-        simple::db::{SimpleSignerDatabaseError, SimpleSignerDb},
-    },
-};
-
-pub mod db;
+use crate::signer::{Signer, SignerError};
 
 pub const SIMPLE_SIGNER_TAG: &str = "simple-signer";
 
-/// A [`Signer`] backed by a local private key, persisted through a [`Database`].
+/// A [`Signer`] backed by a local private key.
 pub struct SimpleSigner {
     signer: PrivateKeySigner,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum SimpleSignerError {
-    #[error("database error: {0}")]
-    Database(#[from] SimpleSignerDatabaseError),
     #[error("signing error: {0}")]
     Signing(#[from] alloy_signer::Error),
     #[error("typed data error: {0}")]
@@ -36,19 +24,7 @@ pub enum SimpleSignerError {
 }
 
 impl SimpleSigner {
-    /// Creates a signer from `signing_key`, persisting it through `db`.
-    ///
-    /// # Errors
-    /// Returns an error if the key cannot be written to the database.
-    pub async fn new(
-        signing_key: SigningKey,
-        db: &Arc<dyn Database>,
-    ) -> Result<Self, SimpleSignerError> {
-        db.put_signing_key(&signing_key).await?;
-        Ok(Self::from_key(signing_key))
-    }
-
-    /// Creates a signer over `signing_key` without writing it anywhere.
+    /// Creates a signer over `signing_key`.
     #[must_use]
     pub fn from_key(signing_key: SigningKey) -> Self {
         Self {

@@ -1,6 +1,6 @@
 use std::{error::Error, fmt};
 
-use edw_core::database::encrypted::EncryptedDatabaseError;
+use edw_store::{KeystoreError, StoreError};
 use serde::Serialize;
 
 use crate::report::Report;
@@ -90,8 +90,10 @@ fn classify(cause: &(dyn Error + 'static)) -> Option<Class> {
         return Some(failure.class);
     }
     matches!(
-        cause.downcast_ref::<EncryptedDatabaseError>(),
-        Some(EncryptedDatabaseError::InvalidPassword | EncryptedDatabaseError::EmptyPassword)
+        cause.downcast_ref::<StoreError>(),
+        Some(StoreError::Keystore(
+            KeystoreError::InvalidPassword | KeystoreError::EmptyPassword
+        ))
     )
     .then_some(Class::Locked)
 }
@@ -153,9 +155,9 @@ mod tests {
 
     #[test]
     fn a_wrong_password_under_unlock_is_locked() {
-        let error = anyhow::Error::from(InstanceError::Unlock(
-            EncryptedDatabaseError::InvalidPassword,
-        ));
+        let error = anyhow::Error::from(InstanceError::Unlock(StoreError::Keystore(
+            KeystoreError::InvalidPassword,
+        )));
         assert_eq!(Class::of(&error), Class::Locked);
     }
 

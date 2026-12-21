@@ -1,10 +1,11 @@
 use alloy_primitives::U256;
+pub use record::VaultRecord;
 use serde::Serialize;
 
 use crate::asset::AssetId;
 
 pub mod address;
-pub mod db;
+mod record;
 pub mod simple;
 
 /// A store of assets.

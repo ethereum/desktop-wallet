@@ -1,49 +1,37 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 
 pub use address::FreshAddress;
 pub use data_dir::DataDir;
+use edw_store::{BackendError, Store, StoreError};
+use edw_store_redb::RedbBackend;
+use uuid::Uuid;
 
 use crate::{
     asset::AssetError,
-    database::{
-        Database,
-        encrypted::{EncryptedDatabase, EncryptedDatabaseError},
-        file::{FileDatabase, FileDatabaseError},
-        scoped::ScopedDatabase,
-    },
+    fs::create_private_dir,
     mnemonic::MnemonicError,
-    network::{
-        Network, NetworkId,
-        db::{NetworkDatabaseError, NetworkDb},
-        endpoint::NetworkEndpointError,
-    },
-    profile::{ProfileError, ProfileRecord},
-    vault::{address::db::AddressVaultDatabaseError, db::VaultDatabaseError},
+    network::{Network, NetworkId, endpoint::NetworkEndpointError},
+    profile::ProfileError,
 };
 
 mod address;
 mod data_dir;
+mod keys;
 mod networks;
 mod profiles;
 mod services;
 mod vaults;
 
-/// Scope holding the [`Network`] record and its RPC configs.
-const NETWORK_SCOPE: &[u8] = b"network";
+const STORE_FILE: &str = "store.redb";
 
 /// One opened wallet instance: the encrypted store of a single network.
 pub struct Instance {
     network: Network,
-    store: Arc<dyn Database>,
+    store: Store,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstanceError {
-    #[error(transparent)]
-    AddressVaultDatabase(#[from] AddressVaultDatabaseError),
     #[error(transparent)]
     Asset(#[from] AssetError),
     #[error("no wallet instance for {network_id} at {}", dir.display())]
@@ -52,14 +40,18 @@ pub enum InstanceError {
     Open {
         dir: PathBuf,
         #[source]
-        source: FileDatabaseError,
+        source: BackendError,
     },
     #[error("error creating the store")]
-    Create(#[source] EncryptedDatabaseError),
+    Create(#[source] StoreError),
     #[error("error unlocking the store")]
-    Unlock(#[source] EncryptedDatabaseError),
+    Unlock(#[source] StoreError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
     #[error("the {0} instance has no network record; run `edw unlock --network {0}`")]
     MissingNetwork(NetworkId),
+    #[error("vault {0} has no address record")]
+    MissingAddress(Uuid),
     #[error("RPC config name cannot be empty")]
     EmptyRpcConfigName,
     #[error("RPC config `{0}` already exists")]
@@ -88,11 +80,7 @@ pub enum InstanceError {
     #[error(transparent)]
     Mnemonic(#[from] MnemonicError),
     #[error(transparent)]
-    NetworkDatabase(#[from] NetworkDatabaseError),
-    #[error(transparent)]
     Profile(#[from] ProfileError),
-    #[error(transparent)]
-    VaultDatabase(#[from] VaultDatabaseError),
 }
 
 impl Instance {
@@ -106,9 +94,13 @@ impl Instance {
         if !data_dir.has_instance(network_id) {
             return Err(InstanceError::NotFound { network_id, dir });
         }
-        let store = Self::store(&dir, password, true).await?;
-        let network = ScopedDatabase::new(store.clone(), NETWORK_SCOPE)
-            .get_network()
+        let store = Store::unlock(Self::backend(&dir)?, password)
+            .await
+            .map_err(InstanceError::Unlock)?;
+        let network = store
+            .begin_read()
+            .await?
+            .get(&keys::NETWORK)
             .await?
             .ok_or(InstanceError::MissingNetwork(network_id))?;
         Ok(Self { network, store })
@@ -123,16 +115,26 @@ impl Instance {
         network_id: NetworkId,
         password: &[u8],
     ) -> Result<Self, InstanceError> {
+        let dir = data_dir.instance_dir(network_id);
         let exists = data_dir.has_instance(network_id);
-        let store = Self::store(&data_dir.instance_dir(network_id), password, exists).await?;
-        let records = ScopedDatabase::new(store.clone(), NETWORK_SCOPE);
-        let network = if let Some(network) = records.get_network().await? {
+        let store = if exists {
+            Store::unlock(Self::backend(&dir)?, password)
+                .await
+                .map_err(InstanceError::Unlock)?
+        } else {
+            Self::create(&dir, password).await?
+        };
+
+        let mut tx = store.begin_write().await?;
+        let network = if let Some(network) = tx.get(&keys::NETWORK).await? {
             network
         } else {
             let network = Network::new(network_id);
-            records.put_network(&network).await?;
+            tx.set(&keys::NETWORK, &network)?;
             network
         };
+        tx.commit().await?;
+
         let instance = Self { network, store };
         if !exists {
             instance.install_default_rpc_config().await?;
@@ -146,40 +148,32 @@ impl Instance {
         &self.network
     }
 
-    /// An instance over an unencrypted memory store, for tests that exercise its logic.
+    /// An instance over an in-memory store, for tests that exercise its logic.
     #[cfg(test)]
-    fn in_memory(network_id: NetworkId) -> Self {
+    async fn in_memory(network_id: NetworkId) -> Self {
         Self {
             network: Network::new(network_id),
-            store: Arc::new(crate::database::memory::MemoryDatabase::new()),
+            store: Store::create(RedbBackend::in_memory(), b"password")
+                .await
+                .unwrap(),
         }
     }
 
-    fn profile_db(&self, profile: &ProfileRecord) -> ScopedDatabase {
-        ScopedDatabase::new(self.store.clone(), profile.scope().as_bytes())
+    async fn create(dir: &Path, password: &[u8]) -> Result<Store, InstanceError> {
+        let result = Store::create(Self::backend(dir)?, password).await;
+        if result.is_err() {
+            let _ = std::fs::remove_file(dir.join(STORE_FILE));
+        }
+        result.map_err(InstanceError::Create)
     }
 
-    async fn store(
-        dir: &Path,
-        password: &[u8],
-        exists: bool,
-    ) -> Result<Arc<dyn Database>, InstanceError> {
-        let backend: Arc<dyn Database> =
-            Arc::new(
-                FileDatabase::open(dir).map_err(|source| InstanceError::Open {
-                    dir: dir.to_path_buf(),
-                    source,
-                })?,
-            );
-        let store = if exists {
-            EncryptedDatabase::unlock(backend, password)
-                .await
-                .map_err(InstanceError::Unlock)?
-        } else {
-            EncryptedDatabase::create(backend, password)
-                .await
-                .map_err(InstanceError::Create)?
-        };
-        Ok(Arc::new(store))
+    fn backend(dir: &Path) -> Result<RedbBackend, InstanceError> {
+        create_private_dir(dir)
+            .map_err(BackendError::new)
+            .and_then(|()| RedbBackend::open(dir.join(STORE_FILE)))
+            .map_err(|source| InstanceError::Open {
+                dir: dir.to_path_buf(),
+                source,
+            })
     }
 }

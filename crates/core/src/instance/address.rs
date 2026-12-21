@@ -2,12 +2,8 @@ use std::future::Future;
 
 use alloy_primitives::Address;
 
-use super::{Instance, InstanceError};
-use crate::{
-    mnemonic::Mnemonic,
-    network::NetworkEndpoint,
-    profile::{ProfileDb, ProfileError, ProfileRecord},
-};
+use super::{Instance, InstanceError, keys};
+use crate::{mnemonic::Mnemonic, network::NetworkEndpoint, profile::ProfileRecord};
 
 const MAX_INDEX: u32 = 1000;
 
@@ -48,11 +44,7 @@ impl Instance {
         A: FnMut(u32) -> AFut,
         AFut: Future<Output = Result<Address, E>>,
     {
-        let mut index = self
-            .profile_db(profile)
-            .next_address()
-            .await
-            .map_err(|error| InstanceError::from(ProfileError::from(error)))?;
+        let mut index = self.next_fresh_index(profile).await?;
         loop {
             if index >= MAX_INDEX {
                 return Err(
@@ -74,11 +66,8 @@ impl Instance {
 
     /// The lowest index [`Self::commit_fresh_address`] has not recorded as handed out.
     pub async fn next_fresh_index(&self, profile: &ProfileRecord) -> Result<u32, InstanceError> {
-        Ok(self
-            .profile_db(profile)
-            .next_address()
-            .await
-            .map_err(ProfileError::from)?)
+        let mut tx = self.store.begin_read().await?;
+        Ok(tx.get(&keys::next_address(profile)).await?.unwrap_or(0))
     }
 
     /// Records `index` as handed out, and every lower unstored index with it.
@@ -90,13 +79,13 @@ impl Instance {
         profile: &ProfileRecord,
         index: u32,
     ) -> Result<(), InstanceError> {
-        let db = self.profile_db(profile);
-        let current = db.next_address().await.map_err(ProfileError::from)?;
+        let key = keys::next_address(profile);
+        let mut tx = self.store.begin_write().await?;
+        let current = tx.get(&key).await?.unwrap_or(0);
         let next = index.saturating_add(1);
         if next > current {
-            db.put_next_address(next)
-                .await
-                .map_err(ProfileError::from)?;
+            tx.set(&key, &next)?;
+            tx.commit().await?;
         }
         Ok(())
     }
@@ -112,7 +101,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_fresh_address_is_the_first_source_address_without_activity() {
-        let instance = Instance::in_memory(NetworkId(1337));
+        let instance = Instance::in_memory(NetworkId(1337)).await;
         let mock = Asserter::new();
         mock.push_success(&U64::from(1)); // Address 0 has sent a transaction.
         mock.push_success(&U64::ZERO);

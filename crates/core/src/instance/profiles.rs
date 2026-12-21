@@ -1,10 +1,9 @@
 use alloy_primitives::Address;
 use zeroize::Zeroizing;
 
-use super::{Instance, InstanceError, NETWORK_SCOPE};
+use super::{Instance, InstanceError, keys};
 use crate::{
     asset::{self, Erc20Asset},
-    database::scoped::ScopedDatabase,
     external_signer::{ExternalSigner, ExternalSignerRecord},
     keyring::Keyring,
     mnemonic::{Mnemonic, MnemonicRecord, scan::EoaScan},
@@ -14,12 +13,12 @@ use crate::{
 
 impl Instance {
     pub async fn profiles(&self) -> Result<Vec<ProfileRecord>, InstanceError> {
-        Ok(self.profile_index().list().await?)
+        Ok(self.profile_index().await?.list().to_vec())
     }
 
     /// The profile `selector` names, as `mnemonic/profile` or a unique name.
     pub async fn profile(&self, selector: &str) -> Result<ProfileRecord, InstanceError> {
-        Ok(self.profile_index().find(selector).await?)
+        Ok(self.profile_index().await?.find(selector)?)
     }
 
     /// The ERC-20s `profile` reads: the network's defaults, minus opt-outs, then its opt-ins.
@@ -27,8 +26,17 @@ impl Instance {
         &self,
         profile: &ProfileRecord,
     ) -> Result<Vec<Erc20Asset>, InstanceError> {
-        let wallet = ScopedDatabase::new(self.store.clone(), NETWORK_SCOPE);
-        Ok(asset::profile_erc20s(&wallet, &self.profile_db(profile), self.network.id).await?)
+        let mut tx = self.store.begin_read().await?;
+        let registered = tx.get(&keys::ERC20S).await?.unwrap_or_default();
+        let assets = tx
+            .get(&keys::profile_assets(profile))
+            .await?
+            .unwrap_or_default();
+        Ok(asset::profile_erc20s(
+            &registered,
+            &assets,
+            self.network.id,
+        )?)
     }
 
     /// Opts `profile` into the ERC-20 at `address`, clearing an opt-out when `address` is a default.
@@ -38,27 +46,42 @@ impl Instance {
         endpoint: &dyn NetworkEndpoint,
         address: Address,
     ) -> Result<Erc20Asset, InstanceError> {
-        let wallet = ScopedDatabase::new(self.store.clone(), NETWORK_SCOPE);
-        Ok(asset::opt_in(
-            &wallet,
-            &self.profile_db(profile),
-            endpoint,
-            self.network.id,
-            address,
-        )
-        .await?)
+        let registered = self
+            .store
+            .begin_read()
+            .await?
+            .get(&keys::ERC20S)
+            .await?
+            .unwrap_or_default();
+        let asset = asset::lookup_erc20(&registered, endpoint, self.network.id, address).await?;
+
+        let assets_key = keys::profile_assets(profile);
+        let mut tx = self.store.begin_write().await?;
+        let mut registered = tx.get(&keys::ERC20S).await?.unwrap_or_default();
+        let mut assets = tx.get(&assets_key).await?.unwrap_or_default();
+        asset::opt_in(&mut registered, &mut assets, self.network.id, asset.clone());
+        tx.set(&keys::ERC20S, &registered)?;
+        tx.set(&assets_key, &assets)?;
+        tx.commit().await?;
+        Ok(asset)
     }
 
     /// Stops `profile` tracking the ERC-20 at `address`.
     ///
-    /// A default is recorded in `optedOut`. Any other tracked token is removed from `optedIn`.
+    /// A default is recorded in `opted_out`. Any other tracked token is removed from `opted_in`.
     pub async fn opt_out_erc20(
         &self,
         profile: &ProfileRecord,
         address: Address,
     ) -> Result<Erc20Asset, InstanceError> {
-        let wallet = ScopedDatabase::new(self.store.clone(), NETWORK_SCOPE);
-        Ok(asset::opt_out(&wallet, &self.profile_db(profile), self.network.id, address).await?)
+        let assets_key = keys::profile_assets(profile);
+        let mut tx = self.store.begin_write().await?;
+        let registered = tx.get(&keys::ERC20S).await?.unwrap_or_default();
+        let mut assets = tx.get(&assets_key).await?.unwrap_or_default();
+        let asset = asset::opt_out(&registered, &mut assets, self.network.id, address)?;
+        tx.set(&assets_key, &assets)?;
+        tx.commit().await?;
+        Ok(asset)
     }
 
     /// The recovery phrase `profile` derives from.
@@ -66,7 +89,8 @@ impl Instance {
         &self,
         profile: &ProfileRecord,
     ) -> Result<Zeroizing<String>, InstanceError> {
-        let record = self.keyring().mnemonic(profile.mnemonic_index).await?;
+        let keyring = self.keyring().await?;
+        let record = keyring.mnemonic(profile.mnemonic_index)?;
         Ok(Zeroizing::new(record.phrase.clone()))
     }
 
@@ -92,16 +116,16 @@ impl Instance {
         profile_index: u32,
         name: Option<String>,
     ) -> Result<(MnemonicRecord, ProfileRecord), InstanceError> {
-        let keyring = self.keyring();
-        let profiles = self.profile_index();
-        keyring.check_new_mnemonic(&phrase).await?;
-        let candidate = ProfileRecord::new(keyring.next_index().await?, profile_index, name);
-        profiles.check_can_create(&candidate).await?;
+        let mut tx = self.store.begin_write().await?;
+        let mut keyring: Keyring = tx.get(&keys::KEYRING).await?.unwrap_or_default();
+        let mut profiles: ProfileIndex = tx.get(&keys::PROFILES).await?.unwrap_or_default();
 
-        let mnemonic = keyring.add_mnemonic(phrase).await?;
-        let profile = profiles
-            .create(mnemonic.index, Some(profile_index), candidate.name)
-            .await?;
+        let mnemonic = keyring.add_mnemonic(&phrase)?;
+        let profile = profiles.create(mnemonic.index, Some(profile_index), name)?;
+
+        tx.set(&keys::KEYRING, &keyring)?;
+        tx.set(&keys::PROFILES, &profiles)?;
+        tx.commit().await?;
         Ok((mnemonic, profile))
     }
 
@@ -115,16 +139,16 @@ impl Instance {
         profile_index: u32,
         name: Option<String>,
     ) -> Result<(ExternalSignerRecord, ProfileRecord), InstanceError> {
-        let keyring = self.keyring();
-        let profiles = self.profile_index();
-        keyring.check_new_external_signer(&signer).await?;
-        let candidate = ProfileRecord::new(keyring.next_index().await?, profile_index, name);
-        profiles.check_can_create(&candidate).await?;
+        let mut tx = self.store.begin_write().await?;
+        let mut keyring: Keyring = tx.get(&keys::KEYRING).await?.unwrap_or_default();
+        let mut profiles: ProfileIndex = tx.get(&keys::PROFILES).await?.unwrap_or_default();
 
-        let signer = keyring.add_external_signer(signer).await?;
-        let profile = profiles
-            .create(signer.index, Some(profile_index), candidate.name)
-            .await?;
+        let signer = keyring.add_external_signer(signer)?;
+        let profile = profiles.create(signer.index, Some(profile_index), name)?;
+
+        tx.set(&keys::KEYRING, &keyring)?;
+        tx.set(&keys::PROFILES, &profiles)?;
+        tx.commit().await?;
         Ok((signer, profile))
     }
 
@@ -135,8 +159,9 @@ impl Instance {
     ) -> Result<Option<ExternalSignerRecord>, InstanceError> {
         Ok(self
             .keyring()
+            .await?
             .external_signer(profile.mnemonic_index)
-            .await?)
+            .cloned())
     }
 
     /// Creates a profile on stored mnemonic `mnemonic_index`, at `profile_index` or else at
@@ -147,11 +172,14 @@ impl Instance {
         profile_index: Option<u32>,
         name: Option<String>,
     ) -> Result<ProfileRecord, InstanceError> {
-        self.keyring().mnemonic(mnemonic_index).await?;
-        Ok(self
-            .profile_index()
-            .create(mnemonic_index, profile_index, name)
-            .await?)
+        let mut tx = self.store.begin_write().await?;
+        let keyring: Keyring = tx.get(&keys::KEYRING).await?.unwrap_or_default();
+        keyring.mnemonic(mnemonic_index)?;
+        let mut profiles: ProfileIndex = tx.get(&keys::PROFILES).await?.unwrap_or_default();
+        let profile = profiles.create(mnemonic_index, profile_index, name)?;
+        tx.set(&keys::PROFILES, &profiles)?;
+        tx.commit().await?;
+        Ok(profile)
     }
 
     pub async fn set_profile_name(
@@ -160,10 +188,12 @@ impl Instance {
         profile_index: u32,
         name: Option<String>,
     ) -> Result<ProfileRecord, InstanceError> {
-        Ok(self
-            .profile_index()
-            .set_name(mnemonic_index, profile_index, name)
-            .await?)
+        let mut tx = self.store.begin_write().await?;
+        let mut profiles: ProfileIndex = tx.get(&keys::PROFILES).await?.unwrap_or_default();
+        let profile = profiles.set_name(mnemonic_index, profile_index, name)?;
+        tx.set(&keys::PROFILES, &profiles)?;
+        tx.commit().await?;
+        Ok(profile)
     }
 
     /// Scans `profile`'s standard EOAs on `endpoint` for on-chain use.
@@ -197,17 +227,19 @@ impl Instance {
     async fn mnemonic(&self, profile: &ProfileRecord) -> Result<Mnemonic, InstanceError> {
         Ok(self
             .keyring()
-            .mnemonic(profile.mnemonic_index)
             .await?
+            .mnemonic(profile.mnemonic_index)?
             .mnemonic()?)
     }
 
-    fn keyring(&self) -> Keyring {
-        Keyring::new(self.store.clone())
+    async fn keyring(&self) -> Result<Keyring, InstanceError> {
+        let mut tx = self.store.begin_read().await?;
+        Ok(tx.get(&keys::KEYRING).await?.unwrap_or_default())
     }
 
-    fn profile_index(&self) -> ProfileIndex {
-        ProfileIndex::new(self.store.clone())
+    async fn profile_index(&self) -> Result<ProfileIndex, InstanceError> {
+        let mut tx = self.store.begin_read().await?;
+        Ok(tx.get(&keys::PROFILES).await?.unwrap_or_default())
     }
 }
 
@@ -220,13 +252,13 @@ mod tests {
     const SECOND_FIXTURE: &str =
         "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
-    fn instance() -> Instance {
-        Instance::in_memory(NetworkId(1337))
+    async fn instance() -> Instance {
+        Instance::in_memory(NetworkId(1337)).await
     }
 
     #[tokio::test]
     async fn new_on_an_empty_instance_is_mnemonic_0_and_profile_0() {
-        let instance = instance();
+        let instance = instance().await;
         let (mnemonic, profile) = instance.generate_profile(false, 0, None).await.unwrap();
 
         assert_eq!(mnemonic.index, 0);
@@ -236,7 +268,7 @@ mod tests {
 
     #[tokio::test]
     async fn import_creates_only_the_requested_index() {
-        let instance = instance();
+        let instance = instance().await;
         instance.generate_profile(false, 0, None).await.unwrap();
 
         let (mnemonic, profile) = instance
@@ -262,7 +294,7 @@ mod tests {
 
     #[tokio::test]
     async fn import_rejects_a_stored_phrase() {
-        let instance = instance();
+        let instance = instance().await;
         instance
             .import_profile(Zeroizing::new(FIXTURE.to_string()), 0, None)
             .await
@@ -281,7 +313,7 @@ mod tests {
 
     #[tokio::test]
     async fn import_with_a_taken_name_stores_no_phrase() {
-        let instance = instance();
+        let instance = instance().await;
         instance.generate_profile(false, 0, None).await.unwrap();
 
         let error = instance
@@ -301,7 +333,7 @@ mod tests {
 
     #[tokio::test]
     async fn external_import_with_a_taken_name_stores_no_signer() {
-        let instance = instance();
+        let instance = instance().await;
         instance.generate_profile(false, 0, None).await.unwrap();
 
         let error = instance
@@ -327,7 +359,7 @@ mod tests {
 
     #[tokio::test]
     async fn import_with_an_index_out_of_range_stores_no_phrase() {
-        let instance = instance();
+        let instance = instance().await;
 
         let error = instance
             .import_profile(Zeroizing::new(FIXTURE.to_string()), 1 << 31, None)
@@ -346,7 +378,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_phrase_is_the_profiles_own() {
-        let instance = instance();
+        let instance = instance().await;
         instance
             .import_profile(Zeroizing::new(FIXTURE.to_string()), 0, None)
             .await
@@ -367,7 +399,7 @@ mod tests {
 
     #[tokio::test]
     async fn standard_address_derives_from_the_profiles_phrase_and_index() {
-        let instance = instance();
+        let instance = instance().await;
         instance
             .import_profile(Zeroizing::new(FIXTURE.to_string()), 0, None)
             .await
@@ -392,7 +424,7 @@ mod tests {
 
     #[tokio::test]
     async fn profile_records_never_hold_the_phrase() {
-        let instance = instance();
+        let instance = instance().await;
         instance
             .import_profile(Zeroizing::new(FIXTURE.to_string()), 0, None)
             .await

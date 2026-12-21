@@ -8,9 +8,6 @@ use kohaku_stealth::scheme3::{Account, MetaAddress, StealthSchemeError};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::mnemonic::db::MnemonicDatabaseError;
-
-pub mod db;
 pub mod scan;
 
 const ENGLISH_12: usize = 12;
@@ -53,10 +50,6 @@ pub enum MnemonicError {
     NotAPhrase(u32),
     #[error("EOA scan exceeded {0} addresses without an unused gap")]
     ScanLimit(u32),
-    #[error(transparent)]
-    Database(#[from] MnemonicDatabaseError),
-    #[error(transparent)]
-    ExternalSignerDatabase(#[from] crate::external_signer::db::ExternalSignerDatabaseError),
     #[error("network error: {0}")]
     Network(#[from] crate::network::endpoint::NetworkEndpointError),
     #[error("stealth scheme error: {0}")]

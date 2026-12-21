@@ -8,7 +8,7 @@ use edw_core::{
     instance::{Instance, InstanceError},
     network::NetworkEndpoint,
     profile::ProfileRecord,
-    vault::{Balance, Vault, Visibility, db::VaultRecord},
+    vault::{Balance, Vault, VaultRecord, Visibility},
 };
 use serde::Serialize;
 
@@ -259,7 +259,7 @@ async fn build_vaults(
     if records.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let built = instance.build_vaults(profile, &records, endpoint).await;
+    let built = instance.build_vaults(&records, endpoint).await;
 
     let mut vaults = Vec::new();
     let mut unbuilt = Vec::new();

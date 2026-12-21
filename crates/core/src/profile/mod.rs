@@ -1,5 +1,5 @@
-pub use db::{ProfileDatabaseError, ProfileDb, ProfileRecord};
 pub use index::{ProfileError, ProfileIndex};
+pub use record::ProfileRecord;
 
-pub mod db;
-pub mod index;
+mod index;
+mod record;

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use alloy_primitives::{Address, U256};
+pub use record::DerivedAddress;
 
 use crate::{
     asset::{self, AssetError},
@@ -9,7 +10,7 @@ use crate::{
     vault::{Balance, Visibility},
 };
 
-pub mod db;
+mod record;
 
 pub const ADDRESS_VAULT_TAG: &str = "address";
 
