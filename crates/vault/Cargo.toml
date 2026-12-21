@@ -5,12 +5,9 @@ edition = "2024"
 
 [features]
 default = ["serde"]
-serde = ["dep:serde"]
+serde = ["dep:serde", "alloy-primitives/serde"]
 
 [dependencies]
-alloy-consensus.workspace = true
-alloy-dyn-abi = { workspace = true, features = ["eip712"] }
-alloy-eips.workspace = true
 alloy-primitives.workspace = true
 async-trait.workspace = true
 edw-primitives.workspace = true

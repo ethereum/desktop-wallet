@@ -1,10 +1,8 @@
 use std::sync::Arc;
 
 use alloy_dyn_abi::TypedData;
-use alloy_eips::eip7702::{
-    Authorization, SignedAuthorization, constants::EIP7702_DELEGATION_DESIGNATOR,
-};
-use alloy_primitives::{Address, Bytes, U256, address};
+use alloy_eips::eip7702::{Authorization, SignedAuthorization};
+use alloy_primitives::{Address, U256, address};
 use alloy_rpc_types_eth::TransactionRequest;
 use alloy_sol_types::{SolCall, eip712_domain};
 use edw_network::{NetworkEndpoint, NetworkEndpointError};
@@ -69,10 +67,6 @@ pub enum SimpleDelegateError {
 
 impl SimpleDelegate {
     /// Creates a new `SimpleDelegate` instance.
-    ///
-    /// # Errors
-    /// Returns an error if the signer's code is not delegated to the implementation
-    /// address or if there is an RPC error.
     pub async fn new_with_implementation(
         signer: Arc<dyn EcdsaSigner>,
         implementation: Address,
@@ -91,20 +85,14 @@ impl SimpleDelegate {
     }
 
     /// Returns a signed 7702 authorization for the given implementation address.
-    ///
-    /// # Errors
-    /// Returns an error if an RPC error occurs or if the signer fails to sign
-    /// the authorization.
     pub async fn authorize_implementation(
         signer: &dyn EcdsaSigner,
+        network_id: U256,
         nonce: u64,
-        provider: &dyn NetworkEndpoint,
         implementation: Address,
     ) -> Result<SignedAuthorization, SimpleDelegateError> {
-        let network_id = provider.network_id().await?;
-
         let authorization = Authorization {
-            chain_id: U256::from(network_id),
+            chain_id: network_id,
             address: implementation,
             nonce,
         };
@@ -118,8 +106,9 @@ impl SimpleDelegate {
         self.signer.address()
     }
 
-    /// Signs a batch of calls to be executed by the `SimpleVault` contract. Returns
-    /// a [`Call`] that can be submitted to this address to execute the batch.
+    /// Signs `calls` for execution by the `SimpleVault` contract.
+    ///
+    /// Returns a [`Call`] that can be submitted to this address to execute the batch.
     pub async fn batch_calls(&self, calls: &[Call]) -> Result<Call, SimpleDelegateError> {
         Self::signed_batch(
             self.signer.as_ref(),
@@ -177,7 +166,7 @@ impl SimpleDelegate {
         Self::on_chain_nonce(self.provider.as_ref(), self.address()).await
     }
 
-    /// The delegate nonce stored at `address`, or an error if it has no `nonce()` function.
+    /// The delegate nonce stored at `address`.
     pub async fn on_chain_nonce(
         provider: &dyn NetworkEndpoint,
         address: Address,
@@ -194,16 +183,6 @@ impl SimpleDelegate {
         let nonce = sol::SimpleDelegate::nonceCall::abi_decode_returns(&data)?;
         Ok(nonce)
     }
-}
-
-/// Builds the EIP-7702 delegation designator bytecode that an EOA installs
-/// on itself to delegate execution to `implementation`.
-#[must_use]
-pub fn delegation_designator_code(implementation: Address) -> Bytes {
-    let mut code = Vec::with_capacity(23);
-    code.extend_from_slice(&EIP7702_DELEGATION_DESIGNATOR);
-    code.extend_from_slice(implementation.as_slice());
-    Bytes::from(code)
 }
 
 #[cfg(test)]

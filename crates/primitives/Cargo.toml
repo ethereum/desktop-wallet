@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 default = ["serde"]
-serde = ["dep:serde"]
+serde = ["dep:serde", "alloy-primitives/serde"]
 
 [dependencies]
 alloy-primitives.workspace = true

@@ -2566,13 +2566,9 @@ dependencies = [
 name = "edw"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "clap",
  "edw-cli",
- "rand 0.8.8",
- "thiserror 2.0.21",
  "tokio",
- "tracing",
  "tracing-subscriber",
 ]
 
@@ -2582,7 +2578,6 @@ version = "0.0.1"
 dependencies = [
  "alloy-primitives",
  "anyhow",
- "async-trait",
  "clap",
  "clap-verbosity-flag",
  "edw-core",
@@ -2641,7 +2636,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "tracing-subscriber",
  "uuid",
  "zeroize",
 ]
@@ -2650,9 +2644,6 @@ dependencies = [
 name = "edw-executor"
 version = "0.0.1"
 dependencies = [
- "alloy-consensus",
- "alloy-dyn-abi",
- "alloy-eips",
  "alloy-primitives",
  "async-trait",
  "edw-primitives",
@@ -2813,9 +2804,6 @@ dependencies = [
 name = "edw-vault"
 version = "0.0.1"
 dependencies = [
- "alloy-consensus",
- "alloy-dyn-abi",
- "alloy-eips",
  "alloy-primitives",
  "async-trait",
  "edw-primitives",
