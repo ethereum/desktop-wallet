@@ -1,0 +1,15 @@
+[package]
+name = "edw-signer-alloy"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+alloy-dyn-abi = { workspace = true, features = ["eip712"] }
+alloy-primitives.workspace = true
+alloy-signer = { workspace = true, features = ["eip712"] }
+async-trait.workspace = true
+edw-signer.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
