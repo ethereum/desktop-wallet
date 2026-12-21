@@ -5,9 +5,9 @@ use alloy_network::{
 };
 use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_eth::TransactionRequest;
-use edw_executor::{CallId, CallReceipt, Executor, ExecutorError};
+use edw_executor::{CallId, CallReceipt, Executor, ExecutorError, Fee, Prepared};
 use edw_network::{NetworkEndpoint, NetworkEndpointError};
-use edw_primitives::Call;
+use edw_primitives::{AssetId, Call};
 use edw_signer::EcdsaSigner;
 use edw_simple_delegate::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError};
 use tracing::info;
@@ -16,8 +16,7 @@ use tracing::info;
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(30);
 const AUTHORIZATION_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// `SimpleExecutor` is a basic [`Executor`] implementation that uses an signer-based
-/// wallet to execute calls through the `SimpleDelegate` contract.
+/// A simple executor that uses a signer-based 7702 wallet to execute calls.
 pub struct SimpleExecutor {
     delegate: SimpleDelegate,
     wallet: EthereumWallet,
@@ -39,12 +38,10 @@ pub enum SimpleExecutorError {
 }
 
 impl SimpleExecutor {
-    /// Creates a new `SimpleExecutor`. If the signer has not already delegated to
-    /// the `SimpleDelegate` implementation contract, this method will automatically
-    /// submit the 7702 authorization.
+    /// Creates a new `SimpleExecutor`.
     ///
-    /// # Errors
-    /// Returns an error if there is a RPC error.
+    /// If the signer has not already delegated to the `SimpleDelegate` implementation
+    /// contract, this method will automatically submit the 7702 authorization.
     pub async fn new(
         signer: Arc<dyn EcdsaSigner>,
         provider: Arc<dyn NetworkEndpoint>,
@@ -52,10 +49,7 @@ impl SimpleExecutor {
         Self::new_with_implementation(signer, SIMPLE_DELEGATE_ADDRESS, provider).await
     }
 
-    /// Creates a new `SimpleExecutor` instance.
-    ///
-    /// # Errors
-    /// Returns an error if there is a RPC error.
+    /// Creates a new `SimpleExecutor` with a specific implementation address.
     pub async fn new_with_implementation(
         signer: Arc<dyn EcdsaSigner>,
         implementation: Address,
@@ -78,8 +72,6 @@ impl SimpleExecutor {
         })
     }
 
-    /// Submits the 7702 authorization transaction on-chain if the delegate is not already authorized
-    /// for the signer's address.
     async fn authorize_if_missing(
         implementation: Address,
         signer: &Arc<dyn EcdsaSigner>,
@@ -136,9 +128,57 @@ impl Executor for SimpleExecutor {
         self.delegate.address()
     }
 
-    async fn execute(&self, calls: &[Call]) -> Result<CallId, ExecutorError> {
-        let txhash = self.send(calls).await?;
-        Ok(CallId(txhash))
+    async fn prepare(&self, calls: &[Call]) -> Result<Prepared, ExecutorError> {
+        let call = self
+            .delegate
+            .batch_calls(calls)
+            .await
+            .map_err(ExecutorError::other)?;
+        let tx = TransactionRequest::default()
+            .to(call.target)
+            .value(call.value)
+            .with_input(call.data);
+
+        let filled = self
+            .provider
+            .fill_transaction(tx, self.wallet.default_signer().address())
+            .await
+            .map_err(ExecutorError::other)?;
+
+        let max_fee = U256::from(filled.fee_cap().unwrap_or_default())
+            .saturating_mul(U256::from(filled.gas.unwrap_or_default()));
+
+        let fee = Fee::new(
+            AssetId::Native {
+                chain_id: self
+                    .provider
+                    .network_id()
+                    .await
+                    .map_err(ExecutorError::other)?,
+            },
+            max_fee,
+        );
+        let payload = postcard::to_stdvec(&filled)
+            .map_err(ExecutorError::other)?
+            .into();
+
+        Ok(Prepared::new(fee, payload))
+    }
+
+    async fn execute(&self, prepared: Prepared) -> Result<CallId, ExecutorError> {
+        let filled: TransactionRequest =
+            postcard::from_bytes(prepared.payload()).map_err(ExecutorError::other)?;
+        let envelope = filled
+            .build(&self.wallet)
+            .await
+            .map_err(ExecutorError::other)?;
+
+        let hash = self
+            .provider
+            .send_transaction(envelope)
+            .await
+            .map_err(ExecutorError::other)?;
+        Ok(CallId(hash))
     }
 
     async fn receipt(&self, id: CallId) -> Result<Option<CallReceipt>, ExecutorError> {
@@ -154,25 +194,6 @@ impl Executor for SimpleExecutor {
         };
 
         Ok(Some(CallReceipt))
-    }
-}
-
-impl SimpleExecutor {
-    async fn send(&self, calls: &[Call]) -> Result<B256, SimpleExecutorError> {
-        let call = self.delegate.batch_calls(calls).await?;
-
-        let tx = TransactionRequest::default()
-            .to(call.target)
-            .value(call.value)
-            .with_input(call.data);
-        let envelope = self
-            .provider
-            .fill_transaction(tx, self.wallet.default_signer().address())
-            .await?
-            .build(&self.wallet)
-            .await?;
-
-        Ok(self.provider.send_transaction(envelope).await?)
     }
 }
 

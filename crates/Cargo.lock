@@ -2667,6 +2667,7 @@ dependencies = [
  "edw-signer",
  "edw-signer-private-key",
  "edw-simple-delegate",
+ "postcard",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
