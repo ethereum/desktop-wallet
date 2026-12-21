@@ -189,11 +189,16 @@ impl Executor for SimpleExecutor {
             .await
             .map_err(|e| ExecutorError::Other(Box::new(e)))?;
 
-        let Some(_receipt) = receipt else {
+        let Some(receipt) = receipt else {
             return Ok(None);
         };
 
-        Ok(Some(CallReceipt))
+        Ok(Some(CallReceipt {
+            transaction_hash: hash,
+            gas_used: receipt.gas_used as u128,
+            gas_price: receipt.effective_gas_price,
+            status: receipt.status(),
+        }))
     }
 }
 

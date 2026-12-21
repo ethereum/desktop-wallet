@@ -72,7 +72,12 @@ pub struct CallId(pub B256);
 
 /// A receipt for a [`Call`] that has been executed.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct CallReceipt;
+pub struct CallReceipt {
+    pub transaction_hash: B256,
+    pub gas_used: u128,
+    pub gas_price: u128,
+    pub status: bool,
+}
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
