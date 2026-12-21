@@ -28,6 +28,9 @@ zeroize = { workspace = true }
 kohaku-stealth = { workspace = true }
 kohaku-userop-kit = { workspace = true }
 
+serialport = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
 alloy-primitives = { workspace = true, features = ["serde", "k256"] }
 alloy-provider = { workspace = true, features = ["ccip-read"] }
 alloy-signer = { workspace = true, features = ["eip712"] }
@@ -41,6 +44,10 @@ alloy-consensus = { workspace = true }
 alloy-dyn-abi = { workspace = true, features = ["eip712"] }
 alloy-signer-ledger = { workspace = true }
 alloy-signer-local = { workspace = true }
+
+[features]
+# A wedgie running PQ Safe Signer as a Safe owner. Experimental: its contracts are not audited.
+wedgie = ["dep:serialport", "dep:serde_json"]
 
 [dev-dependencies]
 serde_json = { workspace = true }

@@ -76,6 +76,8 @@ pub enum LedgerAccountError {
     DelegationOff,
     #[error("the connected Ledger is not the one this profile was created from")]
     WrongDevice,
+    #[error("this profile is not on a Ledger")]
+    NotLedger,
     #[error("derivation index {0} is too large; it must be below 2^31")]
     Index(u32),
     #[error(transparent)]

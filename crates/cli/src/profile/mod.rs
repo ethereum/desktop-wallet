@@ -25,7 +25,7 @@ use crate::{
     report::Report,
     secret_file,
     session::SessionFile,
-    spend::{connect_seed_device, ensure_phrase},
+    spend::{connect_seed_device, ensure_phrase, parse_address},
     unlock,
 };
 
@@ -98,6 +98,13 @@ pub struct ImportArgs {
     /// open EDW Signer first.
     #[arg(long, conflicts_with = "phrase_file")]
     ledger: bool,
+    /// Import a Safe owned by a connected wedgie running PQ Safe Signer. Experimental, and
+    /// only in an edw built with `--features wedgie`.
+    #[arg(long, conflicts_with_all = ["phrase_file", "ledger"], requires = "safe")]
+    wedgie: bool,
+    /// The Safe the wedgie owns, with `--wedgie`.
+    #[arg(long, requires = "wedgie", value_name = "ADDRESS")]
+    safe: Option<String>,
     /// Profile index to create. Defaults to 0.
     #[arg(long, hide_short_help = true, default_value_t = 0)]
     index: u32,
@@ -360,6 +367,9 @@ impl ImportArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
         let input = global.input();
+        if let Some(safe) = &self.safe {
+            return self.import_wedgie(&instance, input, safe, global).await;
+        }
         let imported = if self.ledger {
             self.import_ledger(&instance, input).await
         } else {
@@ -413,6 +423,27 @@ impl ImportArgs {
             next_unused: scan.map(|scan| scan.next_unused),
             added,
         })
+    }
+
+    async fn import_wedgie(
+        &self,
+        instance: &Instance,
+        input: Input,
+        safe: &str,
+        global: &GlobalArgs,
+    ) -> Result<(), anyhow::Error> {
+        let safe = parse_address(safe)?;
+        let name = prompt_profile_name(self.name.clone(), input)?;
+        let profile = crate::wedgie::import(instance, safe, self.index, name).await?;
+        ImportReport {
+            profile: ProfileSummary::new(&profile),
+            addresses: vec![ScannedAddress {
+                index: 0,
+                address: safe.to_string(),
+            }],
+            next_unused: None,
+        }
+        .emit(global.mode())
     }
 
     async fn import_ledger(
@@ -585,6 +616,14 @@ impl RevealPhraseArgs {
 }
 
 impl ProfileArg {
+    #[cfg(feature = "wedgie")]
+    #[must_use]
+    pub const fn named(selector: String) -> Self {
+        Self {
+            selector: Some(selector),
+        }
+    }
+
     /// The named profile, else the only one, else the one picked at a terminal.
     pub async fn resolve(
         &self,

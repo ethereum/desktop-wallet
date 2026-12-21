@@ -9,7 +9,7 @@ use edw_core::{
     },
     broadcast::{PreparedTransaction, prepare_call, submit_prepared, submit_user_operation},
     call::Call,
-    external_signer::ExternalSignerRecord,
+    external_signer::{ExternalSigner, ExternalSignerRecord},
     instance::Instance,
     network::NetworkEndpoint,
     profile::ProfileRecord,
@@ -55,6 +55,17 @@ pub struct TransferArgs {
     asset: Option<String>,
     #[command(flatten)]
     profile: ProfileArg,
+    /// For a Safe on a wedgie: the profile whose account sends the transaction and pays its gas.
+    #[arg(long, value_name = "PROFILE")]
+    gas_from: Option<String>,
+    /// The index of `--gas-from`'s paying account.
+    #[arg(
+        long,
+        default_value_t = 0,
+        requires = "gas_from",
+        hide_short_help = true
+    )]
+    gas_index: u32,
     /// Print the transaction and its fee estimate, then stop without sending.
     #[arg(long)]
     dry_run: bool,
@@ -226,12 +237,28 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, input).await?;
     let external = instance.external_signer(&profile).await?;
-    let from = required(
-        args.from.as_deref(),
-        input,
-        "--from",
-        "From (index or address): ",
-    )?;
+    let wedgie = match &external {
+        Some(ExternalSignerRecord {
+            signer: ExternalSigner::Wedgie { keys, safe },
+            ..
+        }) => Some((keys.clone(), *safe)),
+        _ => None,
+    };
+    let from = if wedgie.is_some() {
+        if args.from.is_some() {
+            return Err(failure::usage(
+                "a wedgie profile sends from its Safe; leave out --from",
+            ));
+        }
+        String::new()
+    } else {
+        required(
+            args.from.as_deref(),
+            input,
+            "--from",
+            "From (index or address): ",
+        )?
+    };
     let asset = chosen_asset(&instance, &profile, args.asset.as_deref(), input).await?;
     let amount = required(
         args.amount.as_deref(),
@@ -282,6 +309,9 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
         to,
         announce_call,
     };
+    if let Some((keys, safe)) = wedgie {
+        return from_safe(&plan, &keys, safe).await;
+    }
     let source = source(&plan, external, &from).await?;
     from_account(&plan, source).await
 }
@@ -462,6 +492,168 @@ fn pick_asset(tracked: &[Erc20Asset], input: Input) -> Result<Asset, anyhow::Err
     })
 }
 
+/// The call that moves the plan's amount out of `holder`, checked against its token balance.
+async fn asset_call(plan: &Plan<'_>, holder: Address) -> Result<Call, anyhow::Error> {
+    let endpoint = plan.endpoint.as_ref();
+    let Asset::Erc20(asset) = &plan.asset else {
+        return Ok(Call::new(plan.to.address, Bytes::new(), plan.amount));
+    };
+    let held = erc20_balance(endpoint, asset.address, holder).await?;
+    if held < plan.amount {
+        anyhow::bail!(
+            "{} holds {} {}, which does not cover {} {}; add {} {}",
+            holder,
+            plan.asset.format(held),
+            asset.symbol,
+            plan.asset.format(plan.amount),
+            asset.symbol,
+            plan.asset.format(plan.amount - held),
+            asset.symbol
+        );
+    }
+    let transfer = transfer_call(asset.address, plan.to.address, plan.amount);
+    simulate_transfer(endpoint, holder, &transfer).await?;
+    Ok(transfer)
+}
+
+#[cfg(not(feature = "wedgie"))]
+#[expect(
+    clippy::unused_async,
+    reason = "the same signature as the wedgie build's"
+)]
+async fn from_safe(
+    _plan: &Plan<'_>,
+    _keys: &edw_core::wedgie::WedgieKeys,
+    _safe: Address,
+) -> Result<(), anyhow::Error> {
+    Err(crate::wedgie::unsupported())
+}
+
+/// Sends from the Safe of a wedgie profile: the wedgie approves, and an account of
+/// `--gas-from` sends `execTransaction` and pays its gas.
+#[cfg(feature = "wedgie")]
+async fn from_safe(
+    plan: &Plan<'_>,
+    keys: &edw_core::wedgie::WedgieKeys,
+    safe: Address,
+) -> Result<(), anyhow::Error> {
+    use edw_core::safe::{SafeAccount, SafeError, SafeOwnerError, SafeTx};
+
+    let endpoint = plan.endpoint.as_ref();
+    let account = SafeAccount::new(safe);
+    let call = asset_call(plan, safe).await?;
+    let balance = endpoint.balance(safe).await?;
+    if balance < call.value {
+        anyhow::bail!(
+            "Safe {} holds {} ETH, which does not cover {} ETH; add {} ETH",
+            safe,
+            format_eth(balance),
+            format_eth(call.value),
+            format_eth(call.value - balance)
+        );
+    }
+    let mut report = plan.report(safe.to_string(), None);
+    if plan.args.dry_run {
+        let tx = SafeTx::from_calls(std::slice::from_ref(&call), account.nonce(endpoint).await?)
+            .ok_or(SafeError::NoCalls)?;
+        eprintln!(
+            "Safe transaction {}",
+            tx.hash(safe, endpoint.network_id().await?)
+        );
+        return report.emit(plan.global.mode());
+    }
+
+    let payer = gas_payer(plan).await?;
+    if endpoint.balance(payer.address()).await?.is_zero() {
+        anyhow::bail!("{} has no ETH to pay gas with", payer.address());
+    }
+    let summary = format!(
+        "Transfer {} {} from Safe {} to {}.\nThe wedgie approves it; {} sends it and pays the gas.",
+        plan.asset.format(plan.amount),
+        plan.asset.symbol(),
+        safe,
+        plan.to,
+        payer.address(),
+    );
+    if !confirm(plan.input, &plan.args.consent, &summary)? {
+        declined();
+        return Ok(());
+    }
+
+    let owner = crate::wedgie::owner(keys).await?;
+    if let Some(count) = owner.count() {
+        eprintln!("The wedgie's post-quantum key has made {count} of its 340,000 signatures.");
+    }
+    eprintln!("Approve on the wedgie; signing takes about 40 seconds after the press.");
+    let signed = match account
+        .approve(
+            std::slice::from_ref(&call),
+            &owner,
+            payer.address(),
+            endpoint,
+        )
+        .await
+    {
+        Ok(signed) => signed,
+        Err(SafeError::Owner(SafeOwnerError::Rejected)) => {
+            anyhow::bail!("rejected on the wedgie; nothing was broadcast")
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let prepared = prepare_call(endpoint, payer.address(), &signed.exec).await?;
+    let payer_balance = endpoint.balance(payer.address()).await?;
+    if payer_balance < prepared.max_fee() {
+        anyhow::bail!(
+            "{} holds {} ETH, but the gas may cost up to {} ETH; add {} ETH",
+            payer.address(),
+            format_eth(payer_balance),
+            format_eth(prepared.max_fee()),
+            format_eth(prepared.max_fee() - payer_balance)
+        );
+    }
+    let included = match submit_prepared(endpoint, payer, prepared).await {
+        Ok(included) => included,
+        Err(error) if error.is_rejected() => {
+            anyhow::bail!("rejected on the hardware wallet; nothing was broadcast")
+        }
+        Err(error) => return Err(error.into()),
+    };
+    report.fee = Some(format_eth(included.fee));
+    report.transaction = Some(included.hash.to_string());
+    report.emit(plan.global.mode())
+}
+
+/// The account of `--gas-from` that sends a Safe's transaction and pays its gas.
+#[cfg(feature = "wedgie")]
+async fn gas_payer(plan: &Plan<'_>) -> Result<Arc<dyn Signer>, anyhow::Error> {
+    let gas_from = plan.args.gas_from.as_deref().ok_or_else(|| {
+        failure::usage("another profile's account pays a Safe's gas; pass --gas-from <PROFILE>")
+    })?;
+    let gas_profile = ProfileArg::named(gas_from.to_owned())
+        .resolve(plan.instance, plan.input)
+        .await?;
+    Ok(match plan.instance.external_signer(&gas_profile).await? {
+        None => {
+            let phrase = mnemonic(plan.instance, &gas_profile).await?;
+            account_at(&phrase, gas_profile.profile_index, plan.args.gas_index)?.signer
+        }
+        Some(ExternalSignerRecord {
+            signer: ExternalSigner::Wedgie { .. },
+            ..
+        }) => {
+            return Err(failure::usage(
+                "--gas-from must be a profile on a recovery phrase or a Ledger",
+            ));
+        }
+        Some(external) => {
+            connect_seed_device(&external)
+                .await?
+                .account(plan.args.gas_index, gas_profile.profile_index)
+                .await?
+        }
+    })
+}
+
 async fn from_account(plan: &Plan<'_>, source: Source) -> Result<(), anyhow::Error> {
     let endpoint = plan.endpoint.as_ref();
     let Source {
@@ -469,27 +661,7 @@ async fn from_account(plan: &Plan<'_>, source: Source) -> Result<(), anyhow::Err
         address,
         payer,
     } = source;
-    let call = match &plan.asset {
-        Asset::Eth => Call::new(plan.to.address, Bytes::new(), plan.amount),
-        Asset::Erc20(asset) => {
-            let held = erc20_balance(endpoint, asset.address, address).await?;
-            if held < plan.amount {
-                anyhow::bail!(
-                    "{} holds {} {}, which does not cover {} {}; add {} {}",
-                    address,
-                    plan.asset.format(held),
-                    asset.symbol,
-                    plan.asset.format(plan.amount),
-                    asset.symbol,
-                    plan.asset.format(plan.amount - held),
-                    asset.symbol
-                );
-            }
-            let transfer = transfer_call(asset.address, plan.to.address, plan.amount);
-            simulate_transfer(endpoint, address, &transfer).await?;
-            transfer
-        }
-    };
+    let call = asset_call(plan, address).await?;
     let balance = endpoint.balance(address).await?;
     if balance < call.value {
         anyhow::bail!(
