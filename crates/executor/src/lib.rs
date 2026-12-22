@@ -55,6 +55,7 @@ pub trait Executor: Send + Sync {
 /// A prepared execution request.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Prepared {
+    pub calls: Vec<Call>,
     pub fee: Fee,
     payload: Bytes,
 }
@@ -89,8 +90,12 @@ pub enum ExecutorError {
 }
 
 impl Prepared {
-    pub fn new(fee: Fee, payload: Bytes) -> Self {
-        Self { fee, payload }
+    pub fn new(calls: Vec<Call>, fee: Fee, payload: Bytes) -> Self {
+        Self {
+            calls,
+            fee,
+            payload,
+        }
     }
 
     pub fn payload(&self) -> &Bytes {

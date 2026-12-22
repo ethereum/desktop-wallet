@@ -162,7 +162,7 @@ impl Executor for SimpleExecutor {
             .map_err(ExecutorError::other)?
             .into();
 
-        Ok(Prepared::new(fee, payload))
+        Ok(Prepared::new(calls.to_vec(), fee, payload))
     }
 
     async fn execute(&self, prepared: Prepared) -> Result<CallId, ExecutorError> {
