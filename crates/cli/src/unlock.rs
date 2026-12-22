@@ -39,11 +39,6 @@ struct UnlockReport {
     session_error: Option<String>,
 }
 
-#[derive(Serialize)]
-struct LockReport {
-    was_unlocked: bool,
-}
-
 impl Report for UnlockReport {
     const KIND: &'static str = "edw/unlock";
     const VERSION: u32 = 2;
@@ -88,21 +83,6 @@ impl fmt::Display for UnlockReport {
                 "Unlocked {}. Run `edw lock` to lock the wallet.",
                 self.network
             )
-        }
-    }
-}
-
-impl Report for LockReport {
-    const KIND: &'static str = "edw/lock";
-    const VERSION: u32 = 1;
-}
-
-impl fmt::Display for LockReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.was_unlocked {
-            write!(f, "Locked.")
-        } else {
-            write!(f, "Not unlocked; nothing to do.")
         }
     }
 }
@@ -156,13 +136,6 @@ impl UnlockArgs {
         }
         .emit(global.mode())
     }
-}
-
-pub fn run_lock(global: &GlobalArgs) -> Result<(), anyhow::Error> {
-    LockReport {
-        was_unlocked: SessionFile::runtime().clear()?,
-    }
-    .emit(global.mode())
 }
 
 /// Unlocks an existing instance at a terminal, for a command that found no session.
