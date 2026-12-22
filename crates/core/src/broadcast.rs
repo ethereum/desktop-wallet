@@ -18,7 +18,7 @@ use kohaku_userop_kit::{
 
 use crate::{
     bundler::{BundlerList, BundlerListError, Url},
-    user_operation,
+    user_operation::{self, SIMPLE_7702_DELEGATE},
 };
 
 /// How long to wait for a submitted transaction to be mined.
@@ -275,8 +275,8 @@ async fn wait_mined(
 /// Sends `calls` as one user operation from `signer`'s account.
 ///
 /// The account pays gas from its own balance. The operation carries an EIP-7702 authorization
-/// for `delegate`, a `Simple7702Account` deployment `signer` can authorize, when the account is
-/// not already delegated to one.
+/// for [`SIMPLE_7702_DELEGATE`] when the account is not already delegated to it, replacing any
+/// other delegation.
 /// `bundler_urls` are tried in order; pass the wallet's configured bundler URLs.
 ///
 /// # Errors
@@ -285,7 +285,6 @@ async fn wait_mined(
 pub async fn submit_user_operation(
     endpoint: &dyn NetworkEndpoint,
     signer: &dyn EcdsaSigner,
-    delegate: Address,
     calls: &[Call],
     bundler_urls: &[Url],
 ) -> Result<SubmittedUserOperation, BroadcastError> {
@@ -297,9 +296,8 @@ pub async fn submit_user_operation(
     };
     let chain_id = endpoint.network_id().await?;
     let owner = signer.address();
-    let current = endpoint.delegation_of(owner).await?;
-    let implementation = user_operation::implementation(current, delegate);
-    let account = Simple7702Account::new(provider, owner, implementation, chain_id).redelegate();
+    let account =
+        Simple7702Account::new(provider, owner, SIMPLE_7702_DELEGATE, chain_id).redelegate();
     let user_calls = calls
         .iter()
         .map(|call| UserOpCall {

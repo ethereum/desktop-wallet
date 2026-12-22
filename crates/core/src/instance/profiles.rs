@@ -334,32 +334,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn external_import_with_a_taken_name_stores_no_signer() {
-        let instance = instance().await;
-        instance.generate_profile(false, 0, None).await.unwrap();
-
-        let error = instance
-            .import_external_profile(
-                ExternalSigner::Ledger {
-                    identity: Address::repeat_byte(1),
-                },
-                0,
-                None,
-            )
-            .await
-            .unwrap_err();
-
-        assert!(matches!(
-            error,
-            InstanceError::Profile(ProfileError::DuplicateName(_))
-        ));
-        assert!(matches!(
-            instance.add_profile(1, None, Some("probe".into())).await,
-            Err(InstanceError::Mnemonic(MnemonicError::Unresolved(1)))
-        ));
-    }
-
-    #[tokio::test]
     async fn import_with_an_index_out_of_range_stores_no_phrase() {
         let instance = instance().await;
 

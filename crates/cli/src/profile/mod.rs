@@ -9,13 +9,12 @@ use alloy_primitives::Address;
 use anyhow::Context;
 use clap::{ArgGroup, Args, Subcommand};
 use edw_core::{
-    external_signer::{ExternalSigner, SeedDevice},
+    external_signer::SeedDevice,
     instance::{Instance, InstanceError},
     mnemonic::{MnemonicError, scan::EoaScan},
     profile::ProfileRecord,
 };
 use edw_network::NetworkEndpoint;
-use edw_signer_ledger::LedgerDevice;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
@@ -94,10 +93,6 @@ pub struct ImportArgs {
     /// mode 0400 or 0600.
     #[arg(long, value_name = "PATH")]
     phrase_file: Option<PathBuf>,
-    /// Create the profile on a connected Ledger instead of a recovery phrase. Unlock it and
-    /// open EDW Signer first.
-    #[arg(long, conflicts_with = "phrase_file")]
-    ledger: bool,
     /// Profile index to create. Defaults to 0.
     #[arg(long, hide_short_help = true, default_value_t = 0)]
     index: u32,
@@ -360,16 +355,11 @@ impl ImportArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
         let input = global.input();
-        let imported = if self.ledger {
-            self.import_ledger(&instance, input).await
-        } else {
-            self.import_phrase(&instance, input).await
-        };
         let Imported {
             profile,
             next_unused,
             added,
-        } = match imported {
+        } = match self.import_phrase(&instance, input).await {
             Ok(imported) => imported,
             Err(error) => {
                 return Err(stored_seed_hint(
@@ -405,30 +395,6 @@ impl ImportArgs {
         let (_, profile) = instance.import_profile(phrase, self.index, name).await?;
         let scan = scan(instance, &profile, None).await;
         let first = instance.standard_address(&profile, 0).await?;
-        let added = instance
-            .add_scanned_address_vaults(&profile, scan.as_ref(), first)
-            .await?;
-        Ok(Imported {
-            profile,
-            next_unused: scan.map(|scan| scan.next_unused),
-            added,
-        })
-    }
-
-    async fn import_ledger(
-        &self,
-        instance: &Instance,
-        input: Input,
-    ) -> Result<Imported, anyhow::Error> {
-        let name = prompt_profile_name(self.name.clone(), input)?;
-        eprintln!("Connecting to the Ledger...");
-        let device = LedgerDevice::connect().await?;
-        let identity = device.identity().await?;
-        let first = device.standard_address(0, self.index).await?;
-        let (_, profile) = instance
-            .import_external_profile(ExternalSigner::Ledger { identity }, self.index, name)
-            .await?;
-        let scan = scan(instance, &profile, Some(&device)).await;
         let added = instance
             .add_scanned_address_vaults(&profile, scan.as_ref(), first)
             .await?;
@@ -857,8 +823,8 @@ mod tests {
     fn a_stored_seed_points_at_rescan_on_its_profile() {
         let profiles = [
             ProfileRecord::new(0, 0, Some("phrase".to_string())),
-            ProfileRecord::new(1, 0, Some("my ledger".to_string())),
-            ProfileRecord::new(1, 2, Some("ledger".to_string())),
+            ProfileRecord::new(1, 0, Some("my device".to_string())),
+            ProfileRecord::new(1, 2, Some("device".to_string())),
         ];
         let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
 
@@ -867,7 +833,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .ends_with("run `edw profile rescan -p ledger`")
+                .ends_with("run `edw profile rescan -p device`")
         );
     }
 
@@ -887,7 +853,7 @@ mod tests {
 
     #[test]
     fn a_stored_signer_without_the_index_gets_no_command() {
-        let profiles = [ProfileRecord::new(1, 0, Some("ledger".to_string()))];
+        let profiles = [ProfileRecord::new(1, 0, Some("device".to_string()))];
         let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
 
         let error = stored_seed_hint(stored.into(), &profiles, 3);
@@ -897,7 +863,7 @@ mod tests {
 
     #[test]
     fn a_profile_name_unsafe_in_a_shell_is_given_by_key() {
-        let profiles = [ProfileRecord::new(1, 0, Some("my ledger".to_string()))];
+        let profiles = [ProfileRecord::new(1, 0, Some("my device".to_string()))];
         let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
 
         let error = stored_seed_hint(stored.into(), &profiles, 0);

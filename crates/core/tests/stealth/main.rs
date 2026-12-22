@@ -6,7 +6,6 @@ use edw_core::{
     broadcast::{prepare_call, submit_prepared, submit_user_operation},
     mnemonic::Mnemonic,
     stealth::{announce_call, get_registered_meta_address, new_announcement, register_keys_call},
-    user_operation::SIMPLE_7702_DELEGATE,
 };
 use edw_network::SimpleNetworkEndpoint;
 use edw_primitives::Call;
@@ -87,14 +86,7 @@ async fn announce_call_and_payment_in_one_user_operation_reach_the_recipient()
         Call::new(stealth_address, Bytes::new(), amount),
     ];
 
-    submit_user_operation(
-        &network_endpoint,
-        &sender,
-        SIMPLE_7702_DELEGATE,
-        &calls,
-        &bundler_urls,
-    )
-    .await?;
+    submit_user_operation(&network_endpoint, &sender, &calls, &bundler_urls).await?;
 
     assert_eq!(provider.get_balance(stealth_address).await?, amount);
     let scanner = recipient.scanner()?;

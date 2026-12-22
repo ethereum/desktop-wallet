@@ -20,8 +20,8 @@ edw network bundler remove --url <url> # removes a URL. Refuses to remove the la
 
 edw profile list # lists all configured profiles
 edw profile new [--name NAME] [--new-phrase | --phrase-of PROFILE] # creates a new profile; on a new phrase, with an address vault for its first address, else like import
-edw profile import [--name NAME] [--phrase-file PATH | --ledger] # imports a profile from a mnemonic, with an address vault for each address up to the last used one (or the first, if none is used or the scan fails). With --ledger, from a connected Ledger instead: its addresses are read from the device without a prompt. The device must run EDW Signer, the wallet's build of the Ledger Ethereum app
-edw profile rescan [-p PROFILE] # scans a profile's addresses again and adds an address vault for each one it is missing. For a hardware wallet profile, the addresses come from the device, as for `import --ledger`
+edw profile import [--name NAME] [--phrase-file PATH] # imports a profile from a mnemonic, with an address vault for each address up to the last used one (or the first, if none is used or the scan fails)
+edw profile rescan [-p PROFILE] # scans a profile's addresses again and adds an address vault for each one it is missing. For a hardware wallet profile, the addresses come from the device
 edw profile rename <new-name> [-p PROFILE] # sets a profile's name, or clears it with `-`
 edw profile reveal-phrase [-p PROFILE] # shows a profile's recovery phrase, at a terminal only
 
@@ -45,13 +45,13 @@ The session, password included, is a plaintext file under `$XDG_RUNTIME_DIR/edw`
 
 ## Transfer
 
-`transfer` moves ETH or a tracked ERC-20 from an account. At a terminal it asks for anything left off the command line, offering a list where the choices are known, then waits for an explicit yes before broadcasting. After a successful run that asked for anything, stderr shows the command with each answer as a flag, after `With your answers as flags:`. It never includes a recovery phrase or `--yes`, so running it still asks before broadcasting, and the network is still the one chosen at unlock. `--non-interactive` asks for nothing; broadcasting also requires `--yes`. `--dry-run` never broadcasts and does not need `--yes`. From a hardware wallet profile, `transfer` connects to the device only after that yes. A rejection on the device fails the command with nothing broadcast. Each device request is printed as `Ledger request N`, numbered from 1 in each command, with the domain and message hashes the device shows for typed data, or the delegate for an EIP-7702 delegation.
+`transfer` moves ETH or a tracked ERC-20 from an account. At a terminal it asks for anything left off the command line, offering a list where the choices are known, then waits for an explicit yes before broadcasting. After a successful run that asked for anything, stderr shows the command with each answer as a flag, after `With your answers as flags:`. It never includes a recovery phrase or `--yes`, so running it still asks before broadcasting, and the network is still the one chosen at unlock. `--non-interactive` asks for nothing; broadcasting also requires `--yes`. `--dry-run` never broadcasts and does not need `--yes`. From a hardware wallet profile, `transfer` connects to the device only after that yes. A rejection on the device fails the command with nothing broadcast.
 
 `--asset` takes a symbol, case insensitive, or the token's address. Without it, `transfer` offers ETH and the profile's tracked tokens at a terminal, and uses ETH anywhere else.
 
 A transfer from an index or address is an ordinary transaction. A transfer to a new stealth address announces and pays it in one ERC-4337 user operation from the sending account. The operation installs the EIP-7702 delegation when the account does not already have it, and the account pays gas from its own ETH. Mainnet and Sepolia start on the bundler `https://public.pimlico.io/v2/{chainId}/rpc`. Further URLs added with `network bundler add` are fallbacks, tried in order. A failed estimate or send tries the next URL. The receipt is read from the bundler that accepted the operation.
 
-EDW Signer signs a delegation only to `Simple7702Account` at `0x4Cd241E8d1510e30b2076397afc7508Ae59C66c9`, so those addresses delegate there, and only with its Smart accounts setting on, as it installs. A phrase profile's delegate, `0xe6Cae83BdE06E4c305530e199D7217f42808555B`, runs the same code, and an address delegated to either is not delegated again.
+The delegate is `Simple7702Account` at `0xe6Cae83BdE06E4c305530e199D7217f42808555B`, and an address already delegated to it is not delegated again.
 
 ## Receive
 
@@ -86,7 +86,7 @@ Stealth keys are derived from the recovery phrase.
 
 The data directory defaults to `~/.edw`, or `./.edw/` when there is no home directory. Earlier versions defaulted to `./.edw/` and read `DATA_DIR`; move that directory to `~/.edw`, or pass `--data-dir ./.edw`.
 
-Logs go to stderr at `warn` by default. `RUST_LOG`, when set, takes precedence over `-v` and `-q`. The Ledger crates never log, since their debug output includes signatures.
+Logs go to stderr at `warn` by default. `RUST_LOG`, when set, takes precedence over `-v` and `-q`.
 
 ## Exit codes
 

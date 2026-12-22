@@ -16,7 +16,6 @@ use edw_core::{
         decode_meta_stealth_address_scheme_3,
     },
     stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
-    user_operation::SIMPLE_7702_DELEGATE,
     vault::DerivedAddress,
 };
 use edw_network::NetworkEndpoint;
@@ -591,7 +590,6 @@ async fn from_account_batched(
     let submitted = submit_user_operation(
         plan.endpoint.as_ref(),
         signer.as_ref(),
-        SIMPLE_7702_DELEGATE,
         calls,
         &bundler_urls,
     )
