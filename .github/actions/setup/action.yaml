@@ -1,0 +1,14 @@
+name: Setup
+description: Install Nix and restore caches
+
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@v31
+    - uses: nix-community/cache-nix-action@v7
+      with:
+        primary-key: nix-${{ runner.os }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: crates
+        cmd-format: nix develop .#ci -c {0}
