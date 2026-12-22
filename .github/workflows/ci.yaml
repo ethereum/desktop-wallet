@@ -10,23 +10,21 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    shell: nix develop .#ci --command bash -euo pipefail {0}
+    working-directory: crates
+
 jobs:
   audit:
     runs-on: ubuntu-latest
 
     steps:
     - uses: actions/checkout@v7
-    - uses: cachix/install-nix-action@v31
-    - uses: nix-community/cache-nix-action@v7
-      with:
-        primary-key: nix-${{ runner.os }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
-
-    - uses: Swatinem/rust-cache@v2
-      with:
-        workspaces: "crates"
+    - uses: ./.github/actions/setup
 
     - id: audit
-      run: nix develop .#ci --command bash -c "cd crates && cargo audit"
+      run: cargo audit
       continue-on-error: true
 
     - if: steps.audit.outcome == 'failure'
@@ -37,20 +35,16 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
-    - uses: cachix/install-nix-action@v31
-    - uses: nix-community/cache-nix-action@v7
-      with:
-        primary-key: nix-${{ runner.os }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
+    - uses: ./.github/actions/setup
 
-    - uses: Swatinem/rust-cache@v2
-      with:
-        workspaces: "crates"
+    - run: forge soldeer install
+      working-directory: contracts
+    - run: forge build
+      working-directory: contracts
 
-    - run: nix develop .#ci --command bash -c "cd contracts && forge soldeer install"
-    - run: nix develop .#ci --command bash -c "cd contracts && forge build"
-    - run: nix develop .#ci --command bash -c "cd crates && cargo check --locked"
-    - run: nix develop .#ci --command bash -c "cd crates && cargo fmt --check"
-    - run: nix develop .#ci --command bash -c "cd crates && cargo clippy --all-targets --all-features -- -D warnings"
+    - run: cargo check --locked
+    - run: cargo fmt --check
+    - run: cargo clippy --all-targets --all-features -- -D warnings
 
   test:
     strategy:
@@ -69,16 +63,12 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
-    - uses: cachix/install-nix-action@v31
-    - uses: nix-community/cache-nix-action@v7
-      with:
-        primary-key: nix-${{ runner.os }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
+    - uses: ./.github/actions/setup
 
-    - uses: Swatinem/rust-cache@v2
-      with:
-        workspaces: "crates"
+    - run: forge soldeer install
+      working-directory: contracts
+    - run: forge test
+      working-directory: contracts
 
-    - run: nix develop .#ci --command bash -c "cd contracts && forge soldeer install"
-    - run: nix develop .#ci --command bash -c "cd contracts && forge test"
-    - run: nix develop .#ci --command bash -c "cd crates && cargo test --release"
-    - run: nix develop .#ci --command bash -c "cd crates && cargo test --release -- --ignored"
+    - run: cargo test --release
+    - run: cargo test --release -- --ignored
