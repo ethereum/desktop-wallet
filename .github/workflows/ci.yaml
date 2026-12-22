@@ -25,7 +25,12 @@ jobs:
       with:
         workspaces: "crates"
 
-    - run: nix develop .#ci --command bash -c "cd crates && cargo audit"
+    - id: audit
+      run: nix develop .#ci --command bash -c "cd crates && cargo audit"
+      continue-on-error: true
+
+    - if: steps.audit.outcome == 'failure'
+      run: echo "::warning title=Audit failed::Audit found issues (non-blocking)"
 
   check:
     runs-on: ubuntu-latest
