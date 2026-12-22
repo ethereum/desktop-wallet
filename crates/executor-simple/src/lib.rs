@@ -158,7 +158,7 @@ impl Executor for SimpleExecutor {
             },
             max_fee,
         );
-        let payload = postcard::to_stdvec(&filled)
+        let payload = serde_json::to_vec(&filled)
             .map_err(ExecutorError::other)?
             .into();
 
@@ -167,7 +167,7 @@ impl Executor for SimpleExecutor {
 
     async fn execute(&self, prepared: Prepared) -> Result<CallId, ExecutorError> {
         let filled: TransactionRequest =
-            postcard::from_bytes(prepared.payload()).map_err(ExecutorError::other)?;
+            serde_json::from_slice(prepared.payload()).map_err(ExecutorError::other)?;
         let envelope = filled
             .build(&self.wallet)
             .await

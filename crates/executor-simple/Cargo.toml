@@ -13,7 +13,7 @@ edw-network.workspace = true
 edw-primitives.workspace = true
 edw-signer.workspace = true
 edw-simple-delegate.workspace = true
-postcard.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
