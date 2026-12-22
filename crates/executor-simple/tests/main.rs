@@ -68,12 +68,13 @@ async fn test_simple_executor() -> Result<(), Box<dyn std::error::Error>> {
     let target_2 = Address::from_slice(&[3; 20]);
     let value_1 = U256::from(1234);
     let value_2 = U256::from(5678);
-    let call = executor
-        .execute(&[
+    let prepared = executor
+        .prepare(&[
             Call::new(target_1, Bytes::new(), value_1),
             Call::new(target_2, Bytes::new(), value_2),
         ])
         .await?;
+    let call = executor.execute(prepared).await?;
     executor.await_call(call, MINING_TIMEOUT).await?;
     info!("Sent SimpleExecutor calls");
     info!("Verifying SimpleDelegate's address nonce after sending calls...");
