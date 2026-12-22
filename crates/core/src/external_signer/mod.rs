@@ -3,12 +3,9 @@ use std::sync::Arc;
 use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;
 use edw_signer::EcdsaSigner;
-use edw_signer_ledger::{LedgerAccountError, LedgerDevice};
 use serde::{Deserialize, Serialize};
 
 use crate::mnemonic::{MnemonicError, scan::EoaScan};
-
-mod ledger;
 
 /// A connected device that holds a profile's seed, in place of its recovery phrase.
 ///
@@ -52,10 +49,7 @@ pub struct ExternalSignerRecord {
 
 // Postcard stores the variant by position: append new variants, never reorder them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ExternalSigner {
-    /// A Ledger running EDW Signer, identified by its address at `m/44'/60'/0'/0/0`.
-    Ledger { identity: Address },
-}
+pub enum ExternalSigner {}
 
 /// A connected [`ExternalSigner`], by what its keys can do.
 pub enum ExternalSignerDevice {
@@ -65,8 +59,6 @@ pub enum ExternalSignerDevice {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExternalSignerError {
-    #[error(transparent)]
-    Ledger(#[from] LedgerAccountError),
     #[error(transparent)]
     Scan(#[from] MnemonicError),
 }
@@ -78,9 +70,7 @@ impl ExternalSigner {
     /// such seed, so the keyring's duplicate-seed checks skip it.
     #[must_use]
     pub const fn seed_identity(&self) -> Option<Address> {
-        match self {
-            Self::Ledger { identity } => Some(*identity),
-        }
+        match *self {}
     }
 }
 
@@ -91,15 +81,8 @@ impl ExternalSignerRecord {
     /// Fails with the device's own error inside [`ExternalSignerError`]: not ready (none found,
     /// locked, or its app closed), a device that holds other keys than this record, or any other
     /// device failure.
+    #[expect(clippy::unused_async, reason = "`ExternalSigner` has no variants yet")]
     pub async fn connect(&self) -> Result<ExternalSignerDevice, ExternalSignerError> {
-        match self.signer {
-            ExternalSigner::Ledger { identity } => {
-                let device = LedgerDevice::connect().await?;
-                if device.identity().await? != identity {
-                    return Err(LedgerAccountError::WrongDevice.into());
-                }
-                Ok(ExternalSignerDevice::Seed(Box::new(device)))
-            }
-        }
+        match self.signer {}
     }
 }

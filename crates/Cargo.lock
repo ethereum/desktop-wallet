@@ -646,7 +646,6 @@ checksum = "9fe9aa4c081552fae845e4748cb7bc59466634680f1701044c1c963cc5c389fe"
 dependencies = [
  "alloy-consensus",
  "alloy-dyn-abi",
- "alloy-eip7702",
  "alloy-network",
  "alloy-primitives",
  "alloy-signer",
@@ -2584,7 +2583,6 @@ dependencies = [
  "edw-network",
  "edw-primitives",
  "edw-signer",
- "edw-signer-ledger",
  "edw-signer-private-key",
  "edw-store",
  "edw-vault",
@@ -2619,7 +2617,6 @@ dependencies = [
  "edw-network",
  "edw-primitives",
  "edw-signer",
- "edw-signer-ledger",
  "edw-signer-private-key",
  "edw-simple-delegate",
  "edw-store",
@@ -2717,24 +2714,6 @@ dependencies = [
  "alloy-signer",
  "async-trait",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "edw-signer-ledger"
-version = "0.0.1"
-dependencies = [
- "alloy-consensus",
- "alloy-dyn-abi",
- "alloy-eips",
- "alloy-network",
- "alloy-primitives",
- "alloy-signer",
- "alloy-signer-ledger",
- "async-trait",
- "edw-signer",
- "futures",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]

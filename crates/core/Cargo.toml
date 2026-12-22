@@ -8,7 +8,6 @@ async-trait = { workspace = true }
 edw-network = { workspace = true }
 edw-primitives = { workspace = true }
 edw-signer = { workspace = true }
-edw-signer-ledger = { workspace = true }
 edw-signer-private-key = { workspace = true }
 edw-simple-delegate = { workspace = true }
 edw-store = { workspace = true }

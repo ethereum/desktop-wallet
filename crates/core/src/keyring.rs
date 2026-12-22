@@ -94,6 +94,7 @@ impl Keyring {
     }
 
     /// Stores `signer`. Errors as [`Self::check_new_external_signer`].
+    #[expect(unreachable_code, reason = "`ExternalSigner` has no variants yet")]
     pub fn add_external_signer(
         &mut self,
         signer: ExternalSigner,
@@ -122,14 +123,9 @@ impl Keyring {
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::Address;
-
     use super::*;
 
     const FIXTURE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    const LEDGER: ExternalSigner = ExternalSigner::Ledger {
-        identity: Address::repeat_byte(1),
-    };
 
     #[test]
     fn a_stored_phrase_cannot_be_stored_again() {
@@ -139,77 +135,5 @@ mod tests {
         let error = keyring.add_mnemonic(FIXTURE).unwrap_err();
 
         assert!(matches!(error, MnemonicError::DuplicatePhrase { index: 0 }));
-    }
-
-    #[test]
-    fn a_stored_signer_cannot_be_stored_again() {
-        let mut keyring = Keyring::default();
-        keyring.add_external_signer(LEDGER).unwrap();
-
-        let error = keyring.add_external_signer(LEDGER).unwrap_err();
-
-        assert!(matches!(error, MnemonicError::DuplicateSigner { index: 0 }));
-    }
-
-    #[test]
-    fn a_ledger_of_a_stored_phrase_cannot_be_stored() {
-        let mut keyring = Keyring::default();
-        let identity = Mnemonic::parse(FIXTURE)
-            .unwrap()
-            .standard_address(0, 0)
-            .unwrap();
-        keyring.add_mnemonic(FIXTURE).unwrap();
-
-        let error = keyring
-            .add_external_signer(ExternalSigner::Ledger { identity })
-            .unwrap_err();
-
-        assert!(matches!(error, MnemonicError::DuplicateSeed { index: 0 }));
-    }
-
-    #[test]
-    fn the_phrase_of_a_stored_ledger_cannot_be_stored() {
-        let mut keyring = Keyring::default();
-        let identity = Mnemonic::parse(FIXTURE)
-            .unwrap()
-            .standard_address(0, 0)
-            .unwrap();
-        keyring
-            .add_external_signer(ExternalSigner::Ledger { identity })
-            .unwrap();
-
-        let error = keyring.add_mnemonic(FIXTURE).unwrap_err();
-
-        assert!(matches!(error, MnemonicError::DuplicateSeed { index: 0 }));
-    }
-
-    #[test]
-    fn a_phrase_stored_after_a_signer_takes_the_next_index() {
-        let mut keyring = Keyring::default();
-        keyring.add_external_signer(LEDGER).unwrap();
-
-        let record = keyring.add_mnemonic(FIXTURE).unwrap();
-
-        assert_eq!(record.index, 1);
-    }
-
-    #[test]
-    fn a_signer_stored_after_a_phrase_takes_the_next_index() {
-        let mut keyring = Keyring::default();
-        keyring.add_mnemonic(FIXTURE).unwrap();
-
-        let record = keyring.add_external_signer(LEDGER).unwrap();
-
-        assert_eq!(record.index, 1);
-    }
-
-    #[test]
-    fn a_signer_index_is_not_a_phrase() {
-        let mut keyring = Keyring::default();
-        keyring.add_external_signer(LEDGER).unwrap();
-
-        let result = keyring.mnemonic(0);
-
-        assert!(matches!(result, Err(MnemonicError::NotAPhrase(0))));
     }
 }

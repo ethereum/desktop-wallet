@@ -1,27 +1,12 @@
 use alloy_primitives::Address;
 use edw_signer::{EcdsaSigner, SignerError};
-use edw_signer_ledger::LEDGER_7702_DELEGATE;
 use kohaku_userop_kit::{
     Eip7702Auth, SignableUserOperation, SignedUserOperation,
     smart_account::SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08,
 };
 
-/// The `Simple7702Account` deployment a signer delegates to unless it is limited to another.
+/// The `Simple7702Account` deployment a signer delegates to.
 pub const SIMPLE_7702_DELEGATE: Address = SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08;
-
-/// The implementation for an account whose signer can authorize `delegate`, keeping a `current`
-/// delegation to either `Simple7702Account` deployment.
-#[must_use]
-pub fn implementation(current: Option<Address>, delegate: Address) -> Address {
-    match current {
-        Some(current) if is_simple_7702(current) => current,
-        _ => delegate,
-    }
-}
-
-fn is_simple_7702(delegate: Address) -> bool {
-    delegate == SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08 || delegate == LEDGER_7702_DELEGATE
-}
 
 /// Signs `operation`'s unsigned 7702 authorization, then the operation as EIP-712 typed data.
 ///
@@ -66,7 +51,7 @@ mod tests {
             sender,
             authorization: Eip7702Auth::Unsigned(Authorization {
                 chain_id: U256::from(CHAIN_ID),
-                address: LEDGER_7702_DELEGATE,
+                address: SIMPLE_7702_DELEGATE,
                 nonce: 0,
             }),
             ..UserOperation::default()
