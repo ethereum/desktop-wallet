@@ -2652,26 +2652,22 @@ dependencies = [
 name = "edw-executor-simple"
 version = "0.0.1"
 dependencies = [
- "alloy-contract",
+ "alloy-eips",
  "alloy-network",
- "alloy-node-bindings",
  "alloy-primitives",
  "alloy-provider",
  "alloy-rpc-types-eth",
- "alloy-signer-local",
- "alloy-sol-types",
  "async-trait",
  "edw-executor",
  "edw-network",
  "edw-primitives",
  "edw-signer",
  "edw-signer-private-key",
- "edw-simple-delegate",
+ "kohaku-fork-kit",
+ "kohaku-userop-kit",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -3920,7 +3916,7 @@ dependencies = [
 [[package]]
 name = "kohaku-fork-kit"
 version = "0.1.0"
-source = "git+https://github.com/ethereum/kohaku-rs.git?rev=432884fdb6c67ed647e7ad17bfec4792d43c3052#432884fdb6c67ed647e7ad17bfec4792d43c3052"
+source = "git+https://github.com/ethereum/kohaku-rs.git?rev=6d07da3b1d07fa739ddf370652e597b0c77110ee#6d07da3b1d07fa739ddf370652e597b0c77110ee"
 dependencies = [
  "alloy",
  "anyhow",
@@ -3936,7 +3932,7 @@ dependencies = [
 [[package]]
 name = "kohaku-rpc-provider"
 version = "0.0.1"
-source = "git+https://github.com/ethereum/kohaku-rs.git?rev=432884fdb6c67ed647e7ad17bfec4792d43c3052#432884fdb6c67ed647e7ad17bfec4792d43c3052"
+source = "git+https://github.com/ethereum/kohaku-rs.git?rev=6d07da3b1d07fa739ddf370652e597b0c77110ee#6d07da3b1d07fa739ddf370652e597b0c77110ee"
 dependencies = [
  "alloy",
  "futures",
@@ -3947,7 +3943,7 @@ dependencies = [
 [[package]]
 name = "kohaku-stealth"
 version = "0.1.0"
-source = "git+https://github.com/ethereum/kohaku-rs.git?rev=432884fdb6c67ed647e7ad17bfec4792d43c3052#432884fdb6c67ed647e7ad17bfec4792d43c3052"
+source = "git+https://github.com/ethereum/kohaku-rs.git?rev=6d07da3b1d07fa739ddf370652e597b0c77110ee#6d07da3b1d07fa739ddf370652e597b0c77110ee"
 dependencies = [
  "alloy",
  "futures",
@@ -3962,7 +3958,7 @@ dependencies = [
 [[package]]
 name = "kohaku-userop-kit"
 version = "0.0.1"
-source = "git+https://github.com/ethereum/kohaku-rs.git?rev=432884fdb6c67ed647e7ad17bfec4792d43c3052#432884fdb6c67ed647e7ad17bfec4792d43c3052"
+source = "git+https://github.com/ethereum/kohaku-rs.git?rev=6d07da3b1d07fa739ddf370652e597b0c77110ee#6d07da3b1d07fa739ddf370652e597b0c77110ee"
 dependencies = [
  "alloy",
  "alloy-sol-types",

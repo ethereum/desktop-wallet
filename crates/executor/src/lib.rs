@@ -90,6 +90,7 @@ pub enum ExecutorError {
 }
 
 impl Prepared {
+    #[must_use]
     pub fn new(calls: Vec<Call>, fee: Fee, payload: Bytes) -> Self {
         Self {
             calls,
@@ -104,6 +105,7 @@ impl Prepared {
 }
 
 impl Fee {
+    #[must_use]
     pub fn new(asset: AssetId, max: U256) -> Self {
         Self { asset, max }
     }

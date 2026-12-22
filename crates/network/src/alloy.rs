@@ -3,7 +3,9 @@ use std::{num::NonZeroU64, sync::Arc, time::Duration};
 use alloy_consensus::TxEnvelope;
 use alloy_primitives::{Address, Bytes, TxHash, U256};
 use alloy_provider::{DynProvider, Provider, ProviderBuilder};
-use alloy_rpc_types_eth::{Filter, Log, TransactionReceipt, TransactionRequest};
+use alloy_rpc_types_eth::{
+    Filter, Log, TransactionReceipt, TransactionRequest, state::StateOverride,
+};
 use alloy_transport::TransportError;
 use async_trait::async_trait;
 use reqwest::Url;
@@ -109,9 +111,17 @@ impl NetworkEndpoint for SimpleNetworkEndpoint {
         Ok(self.provider.call(tx).await?)
     }
 
-    async fn estimate_gas(&self, tx: TransactionRequest) -> Result<u64, NetworkEndpointError> {
+    async fn estimate_gas_with_overrides(
+        &self,
+        tx: TransactionRequest,
+        overrides: &StateOverride,
+    ) -> Result<u64, NetworkEndpointError> {
         let _pace = self.pace.enter().await;
-        Ok(self.provider.estimate_gas(tx).await?)
+        let estimate = self.provider.estimate_gas(tx);
+        if overrides.is_empty() {
+            return Ok(estimate.await?);
+        }
+        Ok(estimate.overrides(overrides.clone()).await?)
     }
 
     async fn estimate_fees(&self) -> Result<FeeEstimate, NetworkEndpointError> {
