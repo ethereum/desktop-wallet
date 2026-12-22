@@ -1,30 +1,27 @@
 # Storage
 
 EDW keeps one encrypted store per network.
-It holds that network's RPC configs, bundler URLs, the keyring, the profiles, and the protocol caches the profiles share.
+It holds that network's RPC configs, bundler URLs, ERC-20s, the keyring, and the profiles.
 
 ## Layout
 
 ```sh
-<data-dir>/<network>/                 # "mainnet", "sepolia", "local", or the numeric network id
+<data-dir>/<network>/store.redb   # <network> is "mainnet", "sepolia", "local", or the numeric network id
 
-network          / network            # Network { id, native_asset }
-                 / rpcConfigs         # Vec<RpcConfig { name, kind, event_block_range, call_interval_ms }>
-                 / activeRpcConfig    # name of the active RPC config
-                 / bundlerConfig      # Vec<String>, bundler URLs in fallback order
-keyring          / mnemonics          # indices of the stored recovery phrases
-                 / mnemonic:{m}       # one recovery phrase
-                 / externalSigners    # Vec<ExternalSignerRecord { m, signer }>, signers holding their own keys
-profiles         / index              # Vec<ProfileRecord { m, x, name }>
-profile:{m}:{x}  / pointer            # (m, x)
-                 / optedIn            # Vec<Address>, extra ERC-20s the profile tracks
-                 / optedOut           # Vec<Address>, default ERC-20s the profile does not track
-                 / vaults             # Vec<VaultRecord { tag, id }>, in the order added
-  vault:{id}     / ...                # one vault's own records, inside its profile's scope
-                 / address            # DerivedAddress { address, i }, for an `address` vault
-cache:{protocol} / cursor             # last indexed block
-                 / chunk:{n}          # indexed events for one block span
+network                 # Network { id, native_asset }
+rpcConfigs              # Vec<RpcConfig { name, kind, event_block_range, call_interval_ms }>
+activeRpcConfig         # name of the active RPC config
+bundlerConfig           # Vec<String>, bundler URLs in fallback order
+erc20s                  # Vec<Erc20Asset { address, symbol, decimals }>, the ERC-20s known on this network
+keyring                 # Keyring { mnemonics, external_signers }: recovery phrases and signers holding their own keys
+profiles                # ProfileIndex, a Vec<ProfileRecord { m, x, name }>
+assets:{m}:{x}          # ProfileAssets { opted_in, opted_out }: ERC-20s the profile adds to or drops from the defaults
+nextAddress:{m}:{x}     # the lowest address index `receive` has not handed out
+vaults:{m}:{x}          # Vec<VaultRecord { kind, id }>, in the order added
+derivedAddress:{id}     # DerivedAddress { address, index }, for an `address` vault
 ```
+
+A key is a name and its ids, each length-prefixed, so no two keys share a path.
 
 ## Keyring
 
@@ -40,19 +37,12 @@ Profiles may share a phrase under different `x`. An external signer holds one pr
 A profile derives its keys at `x`:
 
 ```sh
-Address { index }                       # m/44'/60'/x'/0/i, where i = 0 is the identity anchor
-Stealth { scheme: 3 }                   # m/44'/60'/x'/5564'/3'/0', one secret for the meta address, master key and tracking key
-Railgun                                 # m/44'/1984'/0'/0'/x' and m/420'/1984'/0'/0'/x', BabyJubJub
-SmartAccount { implementation, index }  # m/44'/60'/x'/i'/j'
+Address { index }      # m/44'/60'/x'/0/i, where i = 0 is the identity anchor
+Stealth { scheme: 1 }  # m/44'/60'/x'/5564'/1'/0 spending key and m/44'/60'/x'/5564'/1'/1 viewing key
+Stealth { scheme: 3 }  # m/44'/60'/x'/5564'/3'/0', one secret for the meta address, master key and tracking key
 ```
-
-## Caches
-
-A cache holds the indexed events of one protocol (`railgun`, ...), shared by every vault on the network.
-Events are written in numbered chunks behind a cursor, since stored keys cannot be listed.
 
 ## Encryption
 
-A random data key, wrapped by the password slot, seals every record.
-The backend sees only blinded record names, never a scope or key.
-Each `profile:{m}:{x}` scope is self-contained, so a profile can later get its own password.
+A random data key, wrapped by the password slot in the keystore header, seals every record.
+The backend sees only blinded record keys and sealed values, never a key's name or ids.

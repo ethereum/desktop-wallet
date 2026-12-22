@@ -4,36 +4,56 @@
 
 ## Layout
 
+Each seam is a trait crate, and each implementation is a crate of its own beside it. `edw-core` composes them.
+
 ```sh
-crates/core # edw-core: secrets, storage, chain access, profiles; no UI dependencies
-crates/cli  # edw-cli: inputs and outputs only
-crates/bin  # edw: the binary
-contracts/  # Solidity (SimpleDelegate) and its Foundry tests
-docs/       # this specification
+crates/primitives          # edw-primitives: types several crates share: Call, AssetId, NetworkId
+crates/signer              # edw-signer: the EcdsaSigner trait
+crates/signer-private-key  # edw-signer-private-key: an EcdsaSigner over a local private key
+crates/signer-ledger       # edw-signer-ledger: an EcdsaSigner on a Ledger running EDW Signer
+crates/executor            # edw-executor: the Executor trait
+crates/executor-simple     # edw-executor-simple: an Executor for an address delegated to SimpleDelegate
+crates/vault               # edw-vault: the Vault trait
+crates/vault-address       # edw-vault-address: a read-only vault for one address
+crates/vault-simple        # edw-vault-simple: a vault with deposit and withdraw through SimpleDelegate
+crates/simple-delegate     # edw-simple-delegate: SimpleDelegate bindings, EIP-7702 authorization, signed batches
+crates/network             # edw-network: Network, RPC and bundler configs, NetworkEndpoint
+crates/store               # edw-store: encrypted, transactional record storage
+crates/store-redb          # edw-store-redb: the redb backend for edw-store
+crates/core                # edw-core: keyring, profiles, assets, balances, broadcast; no UI dependencies
+crates/cli                 # edw-cli: inputs and outputs only
+crates/bin                 # edw: the binary
+contracts/                 # Solidity (SimpleDelegate) and its Foundry tests
+docs/                      # this specification
 ```
 
 ## Core
 
 ```sh
-Instance              # one unlocked network: its encrypted store, opened with the decryption password
-Network               # a chain by network id; owns its native asset. One instance per network
-RpcConfig             # a stored, named way to reach the network (one http URL today; several URLs, ipc, or light clients later), plus its log span and call interval. One is active
-BundlerConfig         # ordered bundler URLs for this network; later URLs are fallbacks
-NetworkEndpoint       # what an RPC config resolves into at runtime; must serve the network id before use
-Profile               # a user-named group of signers, executors and vaults at one index of a recovery phrase or a hardware wallet
-Signer                # signs for one address: seed-derived, hardware, remote
-Executor              # sends transactions for one address: EOA, EIP-7702 delegate
-Vault                 # holds assets behind deposit/withdraw: EOA, stealth address, shielded pool
-Database              # byte key/value store: scoped -> encrypted -> file or memory backend
+Instance         # one unlocked network: its encrypted store, opened with the decryption password
+Network          # a chain by network id; owns its native asset. One instance per network
+RpcConfig        # a stored, named way to reach the network (one http URL today; several URLs, ipc, or light clients later), plus its log span and call interval. One is active
+BundlerConfig    # ordered bundler URLs for this network; later URLs are fallbacks
+NetworkEndpoint  # what an RPC config resolves into at runtime; must serve the network id before use
+Keyring          # recovery phrases and external signers, in one index sequence
+Profile          # a user-named group of signers, executors and vaults at one index of a recovery phrase or a hardware wallet
+EcdsaSigner      # signs for one address: private key, hardware, remote
+Executor         # sends calls for one address and reports their receipts
+Vault            # reports a balance of each asset, public or private; moving assets is the implementation's own API
+Store            # encrypted records under typed keys, read and written in transactions over a Backend
 ```
 
 - `NetworkEndpoint` is a narrow trait the wallet owns, not alloy's `Provider`. An `RpcConfig` resolves into one before use. Signatures may use alloy value types, never its transport machinery.
-- Vault to vault transfers withdraw straight into the target when the source supports it, else withdraw to an ephemeral address and deposit, atomically.
+- `EcdsaSigner` needs only `sign_hash`. EIP-191 messages, EIP-712 typed data, transactions and EIP-7702 authorizations sign their hash by default, and an implementation overrides the ones its device handles itself. A method the signer cannot serve returns `SignerError::Unsupported`.
+- `Executor::execute` returns on submission. `await_call` polls for the receipt.
+- A vault is a view: it makes no claim that its holdings are spendable.
 
 ## Storage
 
-- Encryption is a decorator at the `Database` seam, so a backend never sees plaintext and there is one place to audit.
+- `edw-store` encrypts above the `Backend` seam, so a backend never sees plaintext and there is one place to audit. A backend only gets, puts and deletes bytes, and commits a write transaction atomically.
 - A random data key roots every record. Password slots (Argon2id, 64 MiB, 3 passes, one lane) wrap it, so changing a password rewrites one header record.
-- Each record gets its own HKDF-SHA256 encryption key and blinded storage key, sealed with XChaCha20-Poly1305 over the format version and logical key.
+- Each record gets its own HKDF-SHA256 encryption key and blinded storage key, sealed with XChaCha20-Poly1305 over the format version and the record's path.
 - Known gaps: record count and sizes are visible, deleting or rolling back a single record goes undetected, and blinded keys cannot be iterated by prefix.
 - Secret types zero on drop and are never `Debug`, `Clone`, or `Serialize`.
+
+See [storage](./storage.md) for the records an instance keeps.

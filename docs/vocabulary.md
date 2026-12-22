@@ -17,7 +17,6 @@ Example:
 - An EOA: a **signer** for its key, an **executor** to send from it, and a **vault** for its balance.
 - A hardware wallet: the same three, with the **signer** on the device.
 - A stealth address the user received funds at: the same three, with the **signer** holding the key derived for that address.
-- A Tornado Cash balance: a **vault** that derives its notes with a **signer**, and whose withdrawals one of the profile's **executors** sends.
 
 ## Signer
 
@@ -39,13 +38,14 @@ Example:
 
 ## Vault
 
-An abstract object that has some balance of assets, can be deposited into (increasing the balance), and withdrawn from (decreasing the balance).
+An abstract object that reports a balance of each asset, and whether anyone who knows its address can read that balance from the chain (public) or not (private).
+A vault is a view: it makes no claim that the balance is spendable. A vault that can move assets, such as one with deposit and withdraw, offers that in its own API.
 
 Example:
 
 - A user has a **vault** for their EOA address.
 - A user has a **vault** for their multisig smart account.
-- A user has a **vault** for their tornadocash shielded balance.
+- A user has a **vault** for their shielded pool balance.
 
 ## Asset
 
@@ -87,4 +87,4 @@ The atomic execution of a set of calls that (1) fund an address, (2) interact wi
 
 Examples:
 
-- Flashcall uniswap by withdrawing USDC from tint, swapping USDC to ETH, and depositing ETH into Tornadocash.
+- Flashcall uniswap by withdrawing USDC from tint, swapping USDC to ETH, and depositing ETH into a shielded pool.
