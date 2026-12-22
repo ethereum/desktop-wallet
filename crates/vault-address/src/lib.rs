@@ -37,11 +37,13 @@ impl AddressVault {
     }
 
     /// Returns the Ethereum address associated with this vault.
+    #[must_use]
     pub fn address(&self) -> Address {
         self.address
     }
 
     /// Creates a call to transfer the specified `amount` of the given `asset` to the `to` address.
+    #[must_use]
     pub fn transfer(&self, to: Address, asset: &AssetId, amount: U256) -> Call {
         match asset {
             AssetId::Native { .. } => Call::new(to, Bytes::new(), amount),
