@@ -85,6 +85,8 @@ pub struct CallReceipt {
 pub enum ExecutorError {
     #[error("call {id:?} was not executed within {timeout:?}")]
     NotExecuted { id: CallId, timeout: Duration },
+    #[error("call was rejected")]
+    Rejected,
     #[error(transparent)]
     Other(Box<dyn std::error::Error + Send + Sync>),
 }

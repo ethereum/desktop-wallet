@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use alloy_eips::eip7702::constants::{EIP7702_DELEGATION_DESIGNATOR, PER_EMPTY_ACCOUNT_COST};
 use alloy_network::{
-    EthereumWallet, NetworkTransactionBuilder, TransactionBuilder, TransactionBuilder7702, TxSigner,
+    NetworkTransactionBuilder, TransactionBuilder, TransactionBuilder7702, TxSigner,
 };
 use alloy_primitives::{Address, U256};
 use alloy_rpc_types_eth::{
@@ -12,7 +12,7 @@ use alloy_rpc_types_eth::{
 use edw_executor::{CallId, CallReceipt, Executor, ExecutorError, Fee, Prepared};
 use edw_network::{NetworkEndpoint, NetworkEndpointError};
 use edw_primitives::{AssetId, Call};
-use edw_signer::EcdsaSigner;
+use edw_signer::{EcdsaSigner, SignerError};
 use kohaku_userop_kit::smart_account::{
     Call as AccountCall, SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08, Simple7702Account, SmartAccount,
 };
@@ -25,7 +25,6 @@ mod endpoint_reader;
 pub struct SimpleExecutor {
     account: Simple7702Account,
     signer: Arc<dyn EcdsaSigner>,
-    wallet: EthereumWallet,
     provider: Arc<dyn NetworkEndpoint>,
 }
 
@@ -64,7 +63,6 @@ impl SimpleExecutor {
 
         Ok(Self {
             account,
-            wallet: EthereumWallet::new(signer.clone()),
             signer,
             provider,
         })
@@ -146,19 +144,22 @@ impl Executor for SimpleExecutor {
     async fn execute(&self, prepared: Prepared) -> Result<CallId, ExecutorError> {
         let (mut filled, authorization): (TransactionRequest, Option<Authorization>) =
             serde_json::from_slice(prepared.payload()).map_err(ExecutorError::other)?;
+
         if let Some(authorization) = authorization {
-            let signature = self
-                .signer
-                .sign_authorization(&authorization)
-                .await
-                .map_err(ExecutorError::other)?;
+            let signature = self.signer.sign_authorization(&authorization).await;
+            let signature = match signature {
+                Ok(s) => s,
+                Err(SignerError::Rejected) => return Err(ExecutorError::Rejected),
+                Err(e) => return Err(ExecutorError::other(e)),
+            };
             filled.set_authorization_list(vec![authorization.into_signed(signature)]);
         }
 
-        let envelope = filled
-            .build(&self.wallet)
+        let mut tx = filled.build_unsigned().map_err(ExecutorError::other)?;
+        let signature = EcdsaSigner::sign_transaction(&*self.signer, &mut tx)
             .await
-            .map_err(ExecutorError::other)?;
+            .map_err(signer_error)?;
+        let envelope = tx.into_envelope(signature);
 
         let hash = self
             .provider
@@ -192,5 +193,12 @@ impl Executor for SimpleExecutor {
 impl From<SimpleExecutorError> for ExecutorError {
     fn from(err: SimpleExecutorError) -> Self {
         ExecutorError::Other(Box::new(err))
+    }
+}
+
+fn signer_error(e: SignerError) -> ExecutorError {
+    match e {
+        SignerError::Rejected => ExecutorError::Rejected,
+        _ => ExecutorError::other(e),
     }
 }
