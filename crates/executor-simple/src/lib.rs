@@ -182,7 +182,7 @@ impl Executor for SimpleExecutor {
 
         Ok(Some(CallReceipt {
             transaction_hash: hash,
-            gas_used: receipt.gas_used as u128,
+            gas_used: u128::from(receipt.gas_used),
             gas_price: receipt.effective_gas_price,
             status: receipt.status(),
         }))
