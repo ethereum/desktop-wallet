@@ -1,16 +1,19 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;
 use edw_store::WriteTx;
 use edw_vault::Vault;
 use edw_vault_address::AddressVault;
+use edw_vault_stealth::{StealthScan, StealthVault};
 use futures::future::join_all;
+use kohaku_stealth::scheme3::Account;
 
 use super::{Instance, InstanceError, keys};
 use crate::{
-    mnemonic::scan::EoaScan,
+    mnemonic::{Mnemonic, MnemonicError, scan::EoaScan},
     profile::ProfileRecord,
+    stealth::deployment,
     vault::{DerivedAddress, VaultKind, VaultRecord},
 };
 
@@ -127,6 +130,50 @@ impl Instance {
         }
     }
 
+    pub async fn build_stealth_vault(
+        &self,
+        profile: &ProfileRecord,
+        endpoint: &Arc<dyn NetworkEndpoint>,
+    ) -> Result<Option<StealthVault>, InstanceError> {
+        let Some(deployment) = deployment(&self.network) else {
+            return Ok(None);
+        };
+        let recovery_phrase = self.recovery_phrase(profile).await?;
+        let mnemonic = Mnemonic::parse(&recovery_phrase)?;
+        let secret = mnemonic.stealth_secret_scheme_3(profile.profile_index)?;
+        let account = Account::from_secret(&secret).map_err(MnemonicError::from)?;
+        let mut tx = self.store.begin_read().await?;
+        let scan = tx
+            .get(&keys::stealth_scan(profile))
+            .await?
+            .unwrap_or(StealthScan {
+                stealth_addresses: BTreeSet::new(),
+                next_block: deployment.deployed_block,
+            });
+        Ok(Some(StealthVault::new(
+            account,
+            deployment,
+            endpoint.clone(),
+            scan,
+        )))
+    }
+
+    pub async fn sync_stealth_vault(
+        &self,
+        profile: &ProfileRecord,
+        endpoint: &Arc<dyn NetworkEndpoint>,
+        stealth_vault: &mut StealthVault,
+    ) -> Result<(), InstanceError> {
+        let latest_block = endpoint.block_height().await?;
+        while stealth_vault.scan().next_block <= latest_block {
+            stealth_vault.scan_next_batch().await?;
+            let mut tx = self.store.begin_write().await?;
+            tx.set(&keys::stealth_scan(profile), stealth_vault.scan())?;
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
     async fn add_address_vaults(
         &self,
         profile: &ProfileRecord,
@@ -175,10 +222,13 @@ async fn stored_indices(
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::Address;
+    use alloy_primitives::{Address, U256};
+    use alloy_rpc_types_eth::Log;
     use alloy_transport::mock::Asserter;
-    use edw_network::test_support::mocked_provider;
+    use edw_network::{DEFAULT_EVENT_BLOCK_RANGE, test_support::mocked_provider};
     use edw_primitives::NetworkId;
+    use edw_vault_stealth::BLOCKS_PER_SCAN;
+    use kohaku_stealth::contracts::Deployment;
     use zeroize::Zeroizing;
 
     use super::*;
@@ -352,5 +402,74 @@ mod tests {
                 [(0, first)]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn build_stealth_vault_returns_a_vault_for_a_network_with_a_deployment() {
+        let mainnet_instance = Instance::in_memory(NetworkId(1)).await;
+        let profile = imported(&mainnet_instance).await;
+        let endpoint = mocked_provider(&Asserter::new());
+
+        let stealth_vault = mainnet_instance
+            .build_stealth_vault(&profile, &endpoint)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            stealth_vault.scan().next_block,
+            Deployment::ETHEREUM.deployed_block
+        );
+    }
+
+    #[tokio::test]
+    async fn build_stealth_vault_returns_none_for_a_network_without_a_deployment() {
+        let local_instance = Instance::in_memory(NetworkId(1337)).await;
+        let profile = imported(&local_instance).await;
+        let endpoint = mocked_provider(&Asserter::new());
+
+        let stealth_vault = local_instance
+            .build_stealth_vault(&profile, &endpoint)
+            .await
+            .unwrap();
+
+        assert!(stealth_vault.is_none());
+    }
+
+    #[tokio::test]
+    async fn sync_stealth_vault_saves_finished_blocks_when_a_later_scan_fails() {
+        let mainnet_instance = Instance::in_memory(NetworkId(1)).await;
+        let profile = imported(&mainnet_instance).await;
+        let asserter = Asserter::new();
+        let endpoint = mocked_provider(&asserter);
+        let mut stealth_vault = mainnet_instance
+            .build_stealth_vault(&profile, &endpoint)
+            .await
+            .unwrap()
+            .unwrap();
+        let second_batch_first_block = Deployment::ETHEREUM.deployed_block + BLOCKS_PER_SCAN;
+        asserter.push_success(&U256::from(second_batch_first_block));
+        asserter.push_success(&U256::from(Deployment::ETHEREUM.chain_id));
+        asserter.push_success(&U256::from(second_batch_first_block));
+        let requests_per_batch = BLOCKS_PER_SCAN / DEFAULT_EVENT_BLOCK_RANGE.get();
+        for _ in 0..requests_per_batch {
+            asserter.push_success(&Vec::<Log>::new());
+        }
+        asserter.push_failure_msg("node went offline");
+
+        mainnet_instance
+            .sync_stealth_vault(&profile, &endpoint, &mut stealth_vault)
+            .await
+            .unwrap_err();
+
+        let reopened_stealth_vault = mainnet_instance
+            .build_stealth_vault(&profile, &endpoint)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reopened_stealth_vault.scan().next_block,
+            second_batch_first_block
+        );
     }
 }

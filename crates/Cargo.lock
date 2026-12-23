@@ -2623,6 +2623,7 @@ dependencies = [
  "edw-store-redb",
  "edw-vault",
  "edw-vault-address",
+ "edw-vault-stealth",
  "futures",
  "kohaku-fork-kit",
  "kohaku-stealth",
@@ -2799,6 +2800,28 @@ dependencies = [
  "edw-network",
  "edw-primitives",
  "edw-vault",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "edw-vault-stealth"
+version = "0.0.1"
+dependencies = [
+ "alloy-network",
+ "alloy-primitives",
+ "alloy-provider",
+ "alloy-rpc-types-eth",
+ "alloy-sol-types",
+ "alloy-transport",
+ "async-trait",
+ "edw-network",
+ "edw-primitives",
+ "edw-vault",
+ "futures",
+ "kohaku-fork-kit",
+ "kohaku-stealth",
+ "serde",
  "thiserror 2.0.21",
  "tokio",
 ]

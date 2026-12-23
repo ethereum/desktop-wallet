@@ -14,7 +14,10 @@ integration: test
     cd crates && cargo test --test integration
 
 fmt:
-    cd crates && cargo fmt && cargo clippy --all-targets --all-features --fix --allow-dirty
+    cd crates && cargo fmt
+
+lint:
+    cd crates && cargo clippy --all-targets --all-features -- -D warnings
 
 ci:
     nix develop .#ci --command bash -c 'cd contracts && forge soldeer install && forge build && forge test'

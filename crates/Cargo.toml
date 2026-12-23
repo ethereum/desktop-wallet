@@ -1,5 +1,5 @@
 [workspace]
-members = ["bin", "core", "cli", "executor", "executor-simple", "network", "primitives", "signer", "signer-private-key", "simple-delegate", "store", "store-redb", "vault", "vault-address"]
+members = ["bin", "core", "cli", "executor", "executor-simple", "network", "primitives", "signer", "signer-private-key", "simple-delegate", "store", "store-redb", "vault", "vault-address", "vault-stealth"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -16,6 +16,7 @@ edw-store = { path = "store/" }
 edw-store-redb = { path = "store-redb/" }
 edw-vault = {path = "vault/"}
 edw-vault-address = { path = "vault-address/" }
+edw-vault-stealth = { path = "vault-stealth/" }
 
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"

@@ -16,6 +16,7 @@ crates/executor-simple     # edw-executor-simple: an Executor for an address del
 crates/vault               # edw-vault: the Vault trait
 crates/vault-address       # edw-vault-address: a read-only vault for one address
 crates/vault-simple        # edw-vault-simple: a vault with deposit and withdraw through SimpleDelegate
+crates/vault-stealth       # edw-vault-stealth: a vault which tracks stealth address accounts and balances
 crates/simple-delegate     # edw-simple-delegate: SimpleDelegate bindings, EIP-7702 authorization, signed batches
 crates/network             # edw-network: Network, RPC and bundler configs, NetworkEndpoint
 crates/store               # edw-store: encrypted, transactional record storage
