@@ -58,9 +58,9 @@ chacha20poly1305 = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
 zeroize = { version = "1", features = ["derive"] }
-kohaku-stealth = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "432884fdb6c67ed647e7ad17bfec4792d43c3052" }
-kohaku-fork-kit = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "432884fdb6c67ed647e7ad17bfec4792d43c3052" }
-kohaku-userop-kit = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "432884fdb6c67ed647e7ad17bfec4792d43c3052" }
+kohaku-stealth = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "6d07da3b1d07fa739ddf370652e597b0c77110ee" }
+kohaku-fork-kit = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "6d07da3b1d07fa739ddf370652e597b0c77110ee" }
+kohaku-userop-kit = { git = "https://github.com/ethereum/kohaku-rs.git", rev = "6d07da3b1d07fa739ddf370652e597b0c77110ee" }
 redb = "5.0"
 
 [workspace.lints.clippy]

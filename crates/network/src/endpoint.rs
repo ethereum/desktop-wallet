@@ -5,7 +5,9 @@ use alloy_eips::eip7702::constants::EIP7702_DELEGATION_DESIGNATOR;
 use alloy_network::TransactionBuilder;
 use alloy_primitives::{Address, Bytes, TxHash, U256};
 use alloy_provider::DynProvider;
-use alloy_rpc_types_eth::{Filter, Log, TransactionReceipt, TransactionRequest};
+use alloy_rpc_types_eth::{
+    Filter, Log, TransactionReceipt, TransactionRequest, state::StateOverride,
+};
 use async_trait::async_trait;
 
 use super::{NetworkId, logs::span_filters};
@@ -27,7 +29,17 @@ pub trait NetworkEndpoint: Send + Sync {
 
     /// Executes `tx` against the latest block without submitting it.
     async fn call(&self, tx: TransactionRequest) -> Result<Bytes, NetworkEndpointError>;
-    async fn estimate_gas(&self, tx: TransactionRequest) -> Result<u64, NetworkEndpointError>;
+    async fn estimate_gas(&self, tx: TransactionRequest) -> Result<u64, NetworkEndpointError> {
+        self.estimate_gas_with_overrides(tx, &StateOverride::default())
+            .await
+    }
+
+    /// [`NetworkEndpoint::estimate_gas`] with `overrides` applied to the state.
+    async fn estimate_gas_with_overrides(
+        &self,
+        tx: TransactionRequest,
+        overrides: &StateOverride,
+    ) -> Result<u64, NetworkEndpointError>;
     async fn estimate_fees(&self) -> Result<FeeEstimate, NetworkEndpointError>;
 
     /// Acceptance is not inclusion: poll [`NetworkEndpoint::receipt`] for that.
@@ -55,6 +67,17 @@ pub trait NetworkEndpoint: Send + Sync {
         tx: TransactionRequest,
         from: Address,
     ) -> Result<TransactionRequest, NetworkEndpointError> {
+        self.fill_transaction_with_overrides(tx, from, &StateOverride::default())
+            .await
+    }
+
+    /// [`NetworkEndpoint::fill_transaction`] with `overrides` applied to the state.
+    async fn fill_transaction_with_overrides(
+        &self,
+        tx: TransactionRequest,
+        from: Address,
+        overrides: &StateOverride,
+    ) -> Result<TransactionRequest, NetworkEndpointError> {
         let nonce = self.transaction_count(from).await?;
         let network_id = self.network_id().await?;
         let fees = self.estimate_fees().await?;
@@ -64,9 +87,13 @@ pub trait NetworkEndpoint: Send + Sync {
             .with_chain_id(network_id)
             .with_max_fee_per_gas(fees.max_fee_per_gas)
             .with_max_priority_fee_per_gas(fees.max_priority_fee_per_gas);
-        let gas_limit = match self.estimate_gas(tx.clone()).await {
+
+        let gas_limit = match self
+            .estimate_gas_with_overrides(tx.clone(), overrides)
+            .await
+        {
             Ok(gas_limit) => gas_limit,
-            Err(refused) => unpriced_gas(self, tx.clone(), from, refused).await?,
+            Err(refused) => unpriced_gas(self, tx.clone(), from, overrides, refused).await?,
         };
         Ok(tx.with_gas_limit(gas_limit))
     }
@@ -173,6 +200,7 @@ async fn unpriced_gas<E: NetworkEndpoint + ?Sized>(
     endpoint: &E,
     tx: TransactionRequest,
     from: Address,
+    overrides: &StateOverride,
     refused: NetworkEndpointError,
 ) -> Result<u64, NetworkEndpointError> {
     let max_fee_per_gas = tx.max_fee_per_gas.unwrap_or_default();
@@ -180,7 +208,10 @@ async fn unpriced_gas<E: NetworkEndpoint + ?Sized>(
     let mut unpriced = tx;
     unpriced.max_fee_per_gas = None;
     unpriced.max_priority_fee_per_gas = None;
-    let Ok(gas_limit) = endpoint.estimate_gas(unpriced).await else {
+    let Ok(gas_limit) = endpoint
+        .estimate_gas_with_overrides(unpriced, overrides)
+        .await
+    else {
         return Err(refused);
     };
     let cost = value + U256::from(gas_limit) * U256::from(max_fee_per_gas);

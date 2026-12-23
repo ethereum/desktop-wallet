@@ -1,98 +1,68 @@
 use std::{sync::Arc, time::Duration};
 
-use alloy_node_bindings::Anvil;
 use alloy_primitives::{Address, Bytes, U256};
-use alloy_provider::{Provider, ProviderBuilder};
-use alloy_signer_local::PrivateKeySigner;
-use alloy_sol_types::sol;
+use alloy_provider::Provider;
 use edw_executor::Executor;
 use edw_executor_simple::SimpleExecutor;
 use edw_network::{NetworkEndpoint, SimpleNetworkEndpoint};
 use edw_primitives::Call;
 use edw_signer::EcdsaSigner;
-use tracing::info;
-use tracing_subscriber::EnvFilter;
+use edw_signer_private_key::PrivateKeySigner;
+use kohaku_fork_kit::Fork;
 
 /// How long a test waits for a submitted call to be mined.
 const MINING_TIMEOUT: Duration = Duration::from_secs(30);
 
-sol!(
-    #[sol(rpc)]
-    SimpleDelegateContract,
-    "../../contracts/out/SimpleDelegate.sol/SimpleDelegate.json",
-);
-
 #[tokio::test]
 #[ignore = "run with `cargo test -- --ignored`"]
 async fn test_simple_executor() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::new("info"))
-        .try_init();
-
-    let anvil = Anvil::new().prague().spawn();
-    let rpc_url = anvil.endpoint();
-    let signer = PrivateKeySigner::from_slice(&anvil.first_key().to_bytes())?;
-    let executor_signer = PrivateKeySigner::from_slice(
-        &anvil
-            .nth_key(1)
-            .ok_or("Failed to get executor signer")?
-            .to_bytes(),
-    )?;
-
-    let provider = ProviderBuilder::new()
-        .wallet(signer.clone())
-        .connect_http(rpc_url.parse()?)
-        .erased();
+    let fork = Fork::spawn().await?;
+    // Deploys the `Simple7702Account` impl.
+    fork.entry_point().await?;
+    let provider = fork.provider();
     let endpoint: Arc<dyn NetworkEndpoint> = Arc::new(SimpleNetworkEndpoint::new(provider.clone()));
-    let delegate_contract = SimpleDelegateContract::deploy(provider.clone()).await?;
-    let delegate_address = *delegate_contract.address();
-    info!(
-        "Deployed SimpleDelegate contract at: {:?}",
-        delegate_address
-    );
-    let executor_signer: Arc<dyn EcdsaSigner> =
-        Arc::new(edw_signer_private_key::PrivateKeySigner::from_signing_key(
-            executor_signer.credential().clone(),
-        ));
-    let executor = SimpleExecutor::new_with_implementation(
-        executor_signer,
-        delegate_address,
-        endpoint.clone(),
-    )
-    .await?;
-    info!("Created SimpleExecutor");
-    info!("Sending calls through SimpleExecutor...");
+    let executor_signer: Arc<dyn EcdsaSigner> = Arc::new(PrivateKeySigner::from_signing_key(
+        fork.signer(1)?.credential().clone(),
+    ));
+
+    let executor = SimpleExecutor::new(executor_signer, endpoint).await?;
     let nonce_before_call = provider.get_transaction_count(executor.address()).await?;
 
     let target_1 = Address::from_slice(&[2; 20]);
     let target_2 = Address::from_slice(&[3; 20]);
     let value_1 = U256::from(1234);
     let value_2 = U256::from(5678);
-    let call = executor
-        .execute(&[
+    let prepared = executor
+        .prepare(&[
             Call::new(target_1, Bytes::new(), value_1),
             Call::new(target_2, Bytes::new(), value_2),
         ])
         .await?;
-    executor.await_call(call, MINING_TIMEOUT).await?;
-    info!("Sent SimpleExecutor calls");
-    info!("Verifying SimpleDelegate's address nonce after sending calls...");
+    let call = executor.execute(prepared).await?;
+    let receipt = executor.await_call(call, MINING_TIMEOUT).await?;
+
+    assert!(receipt.status, "Expected the batch to succeed");
+
     let nonce = provider.get_transaction_count(executor.address()).await?;
     assert_eq!(
         nonce,
-        nonce_before_call + 1,
-        "Expected nonce to increment by 1 after sending a call"
+        nonce_before_call + 2,
+        "Expected the first call to use one nonce for the transaction and one for its authorization"
     );
-    info!("Verifying balances of target addresses...");
-    let balance = provider.get_balance(target_1).await?;
     assert_eq!(
-        value_1, balance,
+        value_1,
+        provider.get_balance(target_1).await?,
         "Expected target_1 address to receive the value sent"
     );
-    let balance = provider.get_balance(target_2).await?;
     assert_eq!(
-        value_2, balance,
+        value_2,
+        provider.get_balance(target_2).await?,
         "Expected target_2 address to receive the value sent"
+    );
+
+    assert!(
+        !provider.get_code_at(executor.address()).await?.is_empty(),
+        "Expected the first call to delegate the account"
     );
 
     Ok(())

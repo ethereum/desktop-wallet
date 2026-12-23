@@ -1,144 +1,172 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
+use alloy_eips::eip7702::constants::{EIP7702_DELEGATION_DESIGNATOR, PER_EMPTY_ACCOUNT_COST};
 use alloy_network::{
-    EthereumWallet, NetworkTransactionBuilder, TransactionBuilder, TransactionBuilder7702, TxSigner,
+    NetworkTransactionBuilder, TransactionBuilder, TransactionBuilder7702, TxSigner,
 };
-use alloy_primitives::{Address, B256, U256};
-use alloy_rpc_types_eth::TransactionRequest;
-use edw_executor::{CallId, CallReceipt, Executor, ExecutorError};
+use alloy_primitives::{Address, U256};
+use alloy_rpc_types_eth::{
+    Authorization, TransactionRequest,
+    state::{AccountOverride, StateOverride},
+};
+use edw_executor::{CallId, CallReceipt, Executor, ExecutorError, Fee, Prepared};
 use edw_network::{NetworkEndpoint, NetworkEndpointError};
-use edw_primitives::Call;
-use edw_signer::EcdsaSigner;
-use edw_simple_delegate::{SIMPLE_DELEGATE_ADDRESS, SimpleDelegate, SimpleDelegateError};
-use tracing::info;
+use edw_primitives::{AssetId, Call};
+use edw_signer::{EcdsaSigner, SignerError};
+use kohaku_userop_kit::smart_account::{
+    Call as AccountCall, SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08, Simple7702Account, SmartAccount,
+};
 
-/// The delegate refuses to build until the delegation is on-chain.
-const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(30);
-const AUTHORIZATION_POLL_INTERVAL: Duration = Duration::from_millis(50);
+use crate::endpoint_reader::EndpointReader;
 
-/// `SimpleExecutor` is a basic [`Executor`] implementation that uses an signer-based
-/// wallet to execute calls through the `SimpleDelegate` contract.
+mod endpoint_reader;
+
+/// An executor for an account delegated under EIP-7702 to a `Simple7702Account`.
 pub struct SimpleExecutor {
-    delegate: SimpleDelegate,
-    wallet: EthereumWallet,
+    account: Simple7702Account,
+    signer: Arc<dyn EcdsaSigner>,
     provider: Arc<dyn NetworkEndpoint>,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum SimpleExecutorError {
-    #[error(transparent)]
-    Delegate(#[from] SimpleDelegateError),
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
-    #[error("transaction builder error: {0}")]
-    Builder(#[from] alloy_network::TransactionBuilderError<alloy_network::Ethereum>),
-    #[error("authorization {tx} was not mined within {timeout:?}")]
-    AuthorizationNotMined { tx: B256, timeout: Duration },
     #[error("transaction failed with status code")]
     TransactionFailed,
 }
 
 impl SimpleExecutor {
-    /// Creates a new `SimpleExecutor`. If the signer has not already delegated to
-    /// the `SimpleDelegate` implementation contract, this method will automatically
-    /// submit the 7702 authorization.
-    ///
-    /// # Errors
-    /// Returns an error if there is a RPC error.
+    /// Creates a new `SimpleExecutor` delegating to the `Simple7702Account` v0.8 implementation.
     pub async fn new(
         signer: Arc<dyn EcdsaSigner>,
         provider: Arc<dyn NetworkEndpoint>,
     ) -> Result<Self, SimpleExecutorError> {
-        Self::new_with_implementation(signer, SIMPLE_DELEGATE_ADDRESS, provider).await
+        Self::new_with_implementation(signer, SIMPLE_7702_ACCOUNT_IMPLEMENTATION_V08, provider)
+            .await
     }
 
-    /// Creates a new `SimpleExecutor` instance.
+    /// Creates a new `SimpleExecutor` with a specific implementation address.
     ///
-    /// # Errors
-    /// Returns an error if there is a RPC error.
+    /// `implementation` must be a `Simple7702Account` deployment.
     pub async fn new_with_implementation(
         signer: Arc<dyn EcdsaSigner>,
         implementation: Address,
         provider: Arc<dyn NetworkEndpoint>,
     ) -> Result<Self, SimpleExecutorError> {
-        Self::authorize_if_missing(implementation, &signer, provider.as_ref()).await?;
-
-        let delegate = SimpleDelegate::new_with_implementation(
-            signer.clone(),
+        let account = Simple7702Account::new(
+            EndpointReader(provider.clone()),
+            signer.address(),
             implementation,
-            provider.clone(),
-        )
-        .await?;
+            provider.network_id().await?,
+        );
 
-        let wallet = EthereumWallet::new(signer);
         Ok(Self {
-            delegate,
-            wallet,
+            account,
+            signer,
             provider,
         })
     }
 
-    /// Submits the 7702 authorization transaction on-chain if the delegate is not already authorized
-    /// for the signer's address.
-    async fn authorize_if_missing(
-        implementation: Address,
-        signer: &Arc<dyn EcdsaSigner>,
-        provider: &dyn NetworkEndpoint,
-    ) -> Result<(), SimpleExecutorError> {
-        let delegator = signer.address();
-        if provider.delegation_of(delegator).await? == Some(implementation) {
-            return Ok(());
-        }
-
-        info!(
-            "Authorization missing for delegate {implementation:} and signer {delegator:}, authorizing...",
-        );
-
-        //? nonce + 1 to account for the authorization transaction
-        let nonce = provider.transaction_count(delegator).await? + 1;
-        let network_id = provider.network_id().await?;
-        let auth = SimpleDelegate::authorize_implementation(
-            signer.as_ref(),
-            U256::from(network_id),
-            nonce,
-            implementation,
-        )
-        .await?;
-
-        let tx = TransactionRequest::default()
-            .to(Address::ZERO)
-            .with_authorization_list(vec![auth]);
-        let wallet = EthereumWallet::new(signer.clone());
-        let envelope = provider
-            .fill_transaction(tx, delegator)
-            .await?
-            .build(&wallet)
-            .await?;
-
-        let hash = provider.send_transaction(envelope).await?;
-        if provider
-            .await_receipt(hash, AUTHORIZATION_TIMEOUT, AUTHORIZATION_POLL_INTERVAL)
-            .await?
-            .is_none()
-        {
-            return Err(SimpleExecutorError::AuthorizationNotMined {
-                tx: hash,
-                timeout: AUTHORIZATION_TIMEOUT,
-            });
-        }
-        Ok(())
+    /// The account's state once `authorization` has delegated it.
+    fn delegated_state(&self, authorization: &Authorization) -> StateOverride {
+        let code = [
+            EIP7702_DELEGATION_DESIGNATOR.as_slice(),
+            authorization.address.as_slice(),
+        ]
+        .concat();
+        StateOverride::from_iter([(
+            self.account.address(),
+            AccountOverride::default().with_code(code),
+        )])
     }
 }
 
 #[async_trait::async_trait]
 impl Executor for SimpleExecutor {
     fn address(&self) -> Address {
-        self.delegate.address()
+        self.account.address()
     }
 
-    async fn execute(&self, calls: &[Call]) -> Result<CallId, ExecutorError> {
-        let txhash = self.send(calls).await?;
-        Ok(CallId(txhash))
+    async fn prepare(&self, calls: &[Call]) -> Result<Prepared, ExecutorError> {
+        let batch: Vec<AccountCall> = calls
+            .iter()
+            .map(|call| AccountCall {
+                to: call.target,
+                value: call.value,
+                data: call.data.clone(),
+            })
+            .collect();
+        let tx = TransactionRequest::default()
+            .to(self.account.address())
+            .with_input(self.account.encode_calls(&batch));
+
+        let authorization = self
+            .account
+            .self_authorization()
+            .await
+            .map_err(ExecutorError::other)?;
+        let overrides = authorization
+            .as_ref()
+            .map(|authorization| self.delegated_state(authorization))
+            .unwrap_or_default();
+
+        let mut filled = self
+            .provider
+            .fill_transaction_with_overrides(tx, self.account.address(), &overrides)
+            .await
+            .map_err(ExecutorError::other)?;
+        if authorization.is_some() {
+            //? The estimate saw the delegation as already made because of overrides, so manually add the cost.
+            filled.set_gas_limit(filled.gas.unwrap_or_default() + PER_EMPTY_ACCOUNT_COST);
+        }
+
+        let max_fee = U256::from(filled.fee_cap().unwrap_or_default())
+            .saturating_mul(U256::from(filled.gas.unwrap_or_default()));
+
+        let fee = Fee::new(
+            AssetId::Native {
+                chain_id: self
+                    .provider
+                    .network_id()
+                    .await
+                    .map_err(ExecutorError::other)?,
+            },
+            max_fee,
+        );
+        let payload = serde_json::to_vec(&(filled, authorization))
+            .map_err(ExecutorError::other)?
+            .into();
+
+        Ok(Prepared::new(calls.to_vec(), fee, payload))
+    }
+
+    async fn execute(&self, prepared: Prepared) -> Result<CallId, ExecutorError> {
+        let (mut filled, authorization): (TransactionRequest, Option<Authorization>) =
+            serde_json::from_slice(prepared.payload()).map_err(ExecutorError::other)?;
+
+        if let Some(authorization) = authorization {
+            let signature = self.signer.sign_authorization(&authorization).await;
+            let signature = match signature {
+                Ok(s) => s,
+                Err(SignerError::Rejected) => return Err(ExecutorError::Rejected),
+                Err(e) => return Err(ExecutorError::other(e)),
+            };
+            filled.set_authorization_list(vec![authorization.into_signed(signature)]);
+        }
+
+        let mut tx = filled.build_unsigned().map_err(ExecutorError::other)?;
+        let signature = EcdsaSigner::sign_transaction(&*self.signer, &mut tx)
+            .await
+            .map_err(signer_error)?;
+        let envelope = tx.into_envelope(signature);
+
+        let hash = self
+            .provider
+            .send_transaction(envelope)
+            .await
+            .map_err(ExecutorError::other)?;
+        Ok(CallId(hash))
     }
 
     async fn receipt(&self, id: CallId) -> Result<Option<CallReceipt>, ExecutorError> {
@@ -149,35 +177,28 @@ impl Executor for SimpleExecutor {
             .await
             .map_err(|e| ExecutorError::Other(Box::new(e)))?;
 
-        let Some(_receipt) = receipt else {
+        let Some(receipt) = receipt else {
             return Ok(None);
         };
 
-        Ok(Some(CallReceipt))
-    }
-}
-
-impl SimpleExecutor {
-    async fn send(&self, calls: &[Call]) -> Result<B256, SimpleExecutorError> {
-        let call = self.delegate.batch_calls(calls).await?;
-
-        let tx = TransactionRequest::default()
-            .to(call.target)
-            .value(call.value)
-            .with_input(call.data);
-        let envelope = self
-            .provider
-            .fill_transaction(tx, self.wallet.default_signer().address())
-            .await?
-            .build(&self.wallet)
-            .await?;
-
-        Ok(self.provider.send_transaction(envelope).await?)
+        Ok(Some(CallReceipt {
+            transaction_hash: hash,
+            gas_used: u128::from(receipt.gas_used),
+            gas_price: receipt.effective_gas_price,
+            status: receipt.status(),
+        }))
     }
 }
 
 impl From<SimpleExecutorError> for ExecutorError {
     fn from(err: SimpleExecutorError) -> Self {
         ExecutorError::Other(Box::new(err))
+    }
+}
+
+fn signer_error(e: SignerError) -> ExecutorError {
+    match e {
+        SignerError::Rejected => ExecutorError::Rejected,
+        _ => ExecutorError::other(e),
     }
 }
