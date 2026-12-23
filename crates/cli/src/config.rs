@@ -1,10 +1,10 @@
 use std::fmt;
 
 use clap::Subcommand;
-use edw_core::instance::{DataDir, Instance};
+use edw_core::instance::DataDir;
 use serde::Serialize;
 
-use crate::{GlobalArgs, report::Report, session::SessionFile, unlock};
+use crate::{GlobalArgs, report::Report, session::SessionFile};
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -83,16 +83,9 @@ impl Command {
                 data_dir: global.data_dir().path().display().to_string(),
             }
             .emit(global.mode()),
-            Command::View => {
-                let password = unlock::env_password()?;
-                view(
-                    &global.data_dir(),
-                    &SessionFile::runtime(),
-                    password.as_deref().map(String::as_str),
-                )
+            Command::View => view(&global.data_dir(), &SessionFile::runtime())
                 .await?
-                .emit(global.mode())
-            }
+                .emit(global.mode()),
         }
     }
 }
@@ -101,7 +94,6 @@ impl Command {
 async fn view(
     data_dir: &DataDir,
     sessions: &SessionFile,
-    password: Option<&str>,
 ) -> Result<ConfigViewReport, anyhow::Error> {
     let mut session = sessions.load_if_present();
     let mut instance = None;
@@ -112,9 +104,6 @@ async fn view(
         if instance.is_none() {
             session = None;
         }
-    }
-    if instance.is_none() {
-        instance = open_only_instance(data_dir, password).await?;
     }
     let instance_dir = instance.as_ref().map(|instance| {
         data_dir
@@ -138,46 +127,26 @@ async fn view(
     })
 }
 
-async fn open_only_instance(
-    data_dir: &DataDir,
-    password: Option<&str>,
-) -> Result<Option<Instance>, anyhow::Error> {
-    let instances = data_dir.instances();
-    let (Some(password), [network]) = (password, instances.as_slice()) else {
-        return Ok(None);
-    };
-    Ok(Some(
-        Instance::open(data_dir, *network, password.as_bytes()).await?,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
+    use edw_core::instance::Instance;
     use edw_primitives::NetworkId;
 
     use super::*;
 
     #[tokio::test]
-    async fn without_a_session_the_password_finds_the_only_instance() {
+    async fn without_a_session_the_view_is_locked_but_lists_instances() {
         let dir = std::env::temp_dir().join(format!("edw-config-{}", std::process::id()));
         let data_dir = DataDir::new(&dir);
         Instance::open_or_create(&data_dir, NetworkId(31_337), b"secret")
             .await
             .unwrap();
 
-        let report = view(&data_dir, &SessionFile::unavailable(), Some("secret"))
-            .await
-            .unwrap();
+        let report = view(&data_dir, &SessionFile::unavailable()).await.unwrap();
 
-        assert_eq!(
-            report.instance_dir,
-            Some(
-                data_dir
-                    .instance_dir(NetworkId(31_337))
-                    .display()
-                    .to_string()
-            )
-        );
+        assert!(report.locked);
+        assert_eq!(report.instances, ["local"]);
+        assert_eq!(report.instance_dir, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

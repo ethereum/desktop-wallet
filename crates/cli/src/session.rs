@@ -112,16 +112,6 @@ impl SessionFile {
         }
     }
 
-    /// Fails when there is a session store but its record cannot be read, which [`Self::load`]
-    /// reports as no session.
-    pub fn check_readable(&self) -> Result<(), anyhow::Error> {
-        if let Some(path) = self.opened()? {
-            read_record(path)
-                .map_err(|error| anyhow::anyhow!("the session store cannot be read: {error}"))?;
-        }
-        Ok(())
-    }
-
     pub fn store(&self, session: &Session) -> Result<(), anyhow::Error> {
         let path = self.opened()?.context(NO_RUNTIME_DIR)?;
         let deadline = SystemTime::now()
@@ -280,23 +270,6 @@ mod tests {
         sessions.store(&stale).unwrap();
         assert!(sessions.open(&stale).await.unwrap().is_none());
         assert!(sessions.load().is_none());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn check_readable_reports_a_record_that_cannot_be_read() {
-        let (sessions, dir) = isolated();
-        sessions.store(&sample(NetworkId(1))).unwrap();
-        let record = std::fs::read_dir(&dir)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        std::fs::remove_file(&record).unwrap();
-        std::fs::create_dir(&record).unwrap();
-
-        assert!(sessions.check_readable().is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

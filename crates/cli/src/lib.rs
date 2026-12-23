@@ -15,6 +15,7 @@ mod failure;
 mod fresh;
 mod global_args;
 mod input;
+mod lock;
 mod network;
 mod profile;
 mod register_stealth;
@@ -100,7 +101,7 @@ impl Cli {
             Command::Asset(args) => args.run(&self.global).await,
             Command::Balance(args) => args.run(&self.global).await,
             Command::Unlock(args) => args.run(&self.global).await,
-            Command::Lock => unlock::run_lock(&self.global),
+            Command::Lock => lock::run_lock(&self.global),
             Command::Receive(args) => fresh::run(&self.global, args).await,
             Command::Transfer(args) => transfer::run(&self.global, args).await,
             Command::RegisterStealth(args) => register_stealth::run(&self.global, args).await,

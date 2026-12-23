@@ -23,7 +23,6 @@ use crate::{
     input::{Choice, Input},
     report::Report,
     secret_file,
-    session::SessionFile,
     spend::{connect_seed_device, ensure_phrase},
     unlock,
 };
@@ -503,18 +502,14 @@ impl RevealPhraseArgs {
             ));
         }
 
-        let input = Input::Terminal;
-        let data_dir = global.data_dir();
-        let network = match SessionFile::runtime().load_if_present() {
-            Some(session) if session.data_dir == data_dir.path() => session.network,
-            _ => unlock::choose_network(&data_dir, input)?,
-        };
-        // An unlocked session alone must not be enough to read the phrase.
+        let input = global.input();
+
+        let network_id = unlock::session_network(input, &global.data_dir())?;
         let password = input
             .secret("Decryption password: ")?
             .filter(|password| !password.is_empty())
-            .ok_or_else(|| failure::locked("no decryption password"))?;
-        let instance = Instance::open(&data_dir, network, password.as_bytes()).await?;
+            .ok_or_else(|| failure::locked("no password entered"))?;
+        let instance = Instance::open(&global.data_dir(), network_id, password.as_bytes()).await?;
 
         let profile = self
             .profile
