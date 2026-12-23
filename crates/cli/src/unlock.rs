@@ -261,7 +261,7 @@ async fn cached_password(network_id: NetworkId, data_dir: &DataDir) -> Option<Ze
     Some(session.password)
 }
 
-fn prompt_password(input: Input, label: &str) -> Result<Zeroizing<String>, anyhow::Error> {
+pub fn prompt_password(input: Input, label: &str) -> Result<Zeroizing<String>, anyhow::Error> {
     input
         .secret(label)?
         .filter(|password| !password.is_empty())
