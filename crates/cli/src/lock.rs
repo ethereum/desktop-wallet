@@ -14,13 +14,6 @@ impl Report for LockReport {
     const VERSION: u32 = 1;
 }
 
-pub fn run_lock(global: &GlobalArgs) -> Result<(), anyhow::Error> {
-    LockReport {
-        was_unlocked: SessionFile::runtime().clear()?,
-    }
-    .emit(global.mode())
-}
-
 impl fmt::Display for LockReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.was_unlocked {
@@ -29,4 +22,11 @@ impl fmt::Display for LockReport {
             write!(f, "Not unlocked; nothing to do.")
         }
     }
+}
+
+pub fn run_lock(global: &GlobalArgs) -> Result<(), anyhow::Error> {
+    LockReport {
+        was_unlocked: SessionFile::runtime().clear()?,
+    }
+    .emit(global.mode())
 }

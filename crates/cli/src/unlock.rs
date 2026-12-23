@@ -132,6 +132,41 @@ impl UnlockArgs {
     }
 }
 
+impl fmt::Display for UnlockReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.already_unlocked {
+            writeln!(f, "Already unlocked for {}.", self.network)?;
+            return Ok(());
+        }
+
+        if let Some(dir) = &self.created {
+            writeln!(f, "Encrypted store created at {dir}.")?;
+        }
+
+        if let Some(error) = &self.session_error {
+            writeln!(
+                f,
+                "Password accepted, but a session could not be saved: {error}"
+            )?;
+        }
+
+        if let Some(locked) = &self.locked {
+            write!(
+                f,
+                "Unlocked {}. {locked} is now locked. Run `edw lock` to lock the wallet.",
+                self.network
+            )?;
+            return Ok(());
+        }
+
+        write!(
+            f,
+            "Unlocked {}. Run `edw lock` to lock the wallet.",
+            self.network
+        )
+    }
+}
+
 /// Opens an existing instance for a command.
 pub async fn open(input: Input, data_dir: &DataDir) -> Result<Instance, anyhow::Error> {
     let sessions = SessionFile::runtime();
@@ -244,39 +279,4 @@ fn store_session(
         network,
         password,
     })
-}
-
-impl fmt::Display for UnlockReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.already_unlocked {
-            writeln!(f, "Already unlocked for {}.", self.network)?;
-            return Ok(());
-        }
-
-        if let Some(dir) = &self.created {
-            writeln!(f, "Encrypted store created at {dir}.")?;
-        }
-
-        if let Some(error) = &self.session_error {
-            writeln!(
-                f,
-                "Password accepted, but a session could not be saved: {error}"
-            )?;
-        }
-
-        if let Some(locked) = &self.locked {
-            write!(
-                f,
-                "Unlocked {}. {locked} is now locked. Run `edw lock` to lock the wallet.",
-                self.network
-            )?;
-            return Ok(());
-        }
-
-        write!(
-            f,
-            "Unlocked {}. Run `edw lock` to lock the wallet.",
-            self.network
-        )
-    }
 }
