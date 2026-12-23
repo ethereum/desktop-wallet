@@ -2745,6 +2745,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "edw-signer-protocol"
+version = "0.0.1"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-signer",
+ "alloy-signer-local",
+ "bip32",
+ "bip39",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "edw-store"
 version = "0.0.1"
 dependencies = [
