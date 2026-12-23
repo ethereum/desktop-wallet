@@ -1,0 +1,28 @@
+[package]
+name = "edw-vault-stealth"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+alloy-primitives = { workspace = true, features = ["serde"] }
+alloy-rpc-types-eth.workspace = true
+alloy-sol-types.workspace = true
+async-trait.workspace = true
+edw-network.workspace = true
+edw-primitives.workspace = true
+edw-vault.workspace = true
+futures.workspace = true
+kohaku-stealth.workspace = true
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+alloy-network.workspace = true
+alloy-provider.workspace = true
+alloy-transport.workspace = true
+edw-network = { workspace = true, features = ["test-support"] }
+kohaku-fork-kit.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

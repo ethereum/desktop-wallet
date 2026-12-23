@@ -14,6 +14,7 @@ edw-store = { workspace = true }
 edw-store-redb = { workspace = true }
 edw-vault = { workspace = true }
 edw-vault-address = { workspace = true }
+edw-vault-stealth = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 

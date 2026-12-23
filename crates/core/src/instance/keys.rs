@@ -1,5 +1,6 @@
 use edw_network::{Network, RpcConfig};
 use edw_store::Key;
+use edw_vault_stealth::StealthScan;
 
 use crate::{
     asset::{Erc20Asset, ProfileAssets},
@@ -32,6 +33,10 @@ pub fn vaults(profile: &ProfileRecord) -> Key<Vec<VaultRecord>> {
 
 pub fn derived_address(vault: &VaultRecord) -> Key<DerivedAddress> {
     Key::new("derivedAddress").with(vault.id)
+}
+
+pub fn stealth_scan(profile: &ProfileRecord) -> Key<StealthScan> {
+    profile_key("stealthScan", profile)
 }
 
 fn profile_key<T>(name: &'static str, profile: &ProfileRecord) -> Key<T> {

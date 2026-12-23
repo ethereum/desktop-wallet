@@ -6,6 +6,7 @@ use edw_network::{Network, NetworkEndpointError};
 use edw_primitives::NetworkId;
 use edw_store::{BackendError, Store, StoreError};
 use edw_store_redb::RedbBackend;
+use edw_vault_stealth::StealthVaultError;
 use uuid::Uuid;
 
 use crate::{
@@ -77,6 +78,8 @@ pub enum InstanceError {
     Mnemonic(#[from] MnemonicError),
     #[error(transparent)]
     Profile(#[from] ProfileError),
+    #[error(transparent)]
+    StealthVault(#[from] StealthVaultError),
 }
 
 impl Instance {
