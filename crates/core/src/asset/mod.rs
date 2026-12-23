@@ -7,7 +7,7 @@
 //! Functions take `registered`, the wallet-wide ERC-20s, and `profile`, one profile's choices.
 
 use alloy_primitives::{
-    Address, Bytes, U256, address,
+    Address, U256, address,
     utils::{ParseUnits, Unit, UnitsError, format_units, parse_units},
 };
 use alloy_rpc_types_eth::TransactionRequest;
@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 
 sol!(
     contract Erc20 {
-        function balanceOf(address) external view returns (uint256);
         function transfer(address to, uint256 amount) external returns (bool);
         function decimals() external view returns (uint8);
         function symbol() external view returns (string);
@@ -55,8 +54,6 @@ pub enum ParseAmountError {
 pub enum AssetError {
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
-    #[error("{0} returned no valid balanceOf(); it may not be an ERC-20")]
-    NoBalance(Address),
     #[error("{0} returned no valid decimals(); it may not be an ERC-20")]
     NoDecimals(Address),
     #[error("{0} is opted into but not registered")]
@@ -291,13 +288,6 @@ pub fn parse_amount(amount: &str, decimals: u8) -> Result<U256, ParseAmountError
     }
 }
 
-/// A call that moves `amount` base units of the ERC-20 at `token` to `to`.
-#[must_use]
-pub fn transfer_call(token: Address, to: Address, amount: U256) -> Call {
-    let data = Erc20::transferCall::new((to, amount)).abi_encode();
-    Call::new(token, Bytes::from(data), U256::ZERO)
-}
-
 /// Simulates `transfer` from `from`, and fails when the token returns false instead of
 /// reverting.
 ///
@@ -324,16 +314,6 @@ pub async fn simulate_transfer(
     } else {
         Err(AssetError::TransferRefused(transfer.target))
     }
-}
-
-/// `owner`'s balance of the ERC-20 at `token`, in base units.
-pub async fn erc20_balance(
-    endpoint: &dyn NetworkEndpoint,
-    token: Address,
-    owner: Address,
-) -> Result<U256, AssetError> {
-    let data = call(endpoint, token, &Erc20::balanceOfCall::new((owner,))).await?;
-    Erc20::balanceOfCall::abi_decode_returns(&data).map_err(|_| AssetError::NoBalance(token))
 }
 
 async fn read_erc20(
@@ -426,7 +406,9 @@ mod tests {
     }
 
     fn transfer() -> Call {
-        transfer_call(usdc(), Address::repeat_byte(0x22), U256::from(1))
+        let data =
+            Erc20::transferCall::new((Address::repeat_byte(0x22), U256::from(1))).abi_encode();
+        Call::new(usdc(), data.into(), U256::ZERO)
     }
 
     #[tokio::test]
@@ -478,17 +460,6 @@ mod tests {
         for (amount, decimals, expected) in cases {
             assert_eq!(format_amount(amount, decimals).unwrap(), expected);
         }
-    }
-
-    #[tokio::test]
-    async fn a_balance_that_does_not_decode_is_no_balance() {
-        let asserter = Asserter::new();
-        respond(&asserter, &[]);
-        let endpoint = mocked_provider(&asserter);
-
-        let result = erc20_balance(endpoint.as_ref(), TOKEN, Address::ZERO).await;
-
-        assert!(matches!(result, Err(AssetError::NoBalance(TOKEN))));
     }
 
     #[tokio::test]

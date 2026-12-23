@@ -9,12 +9,14 @@ clap = { version = "4.6.6", features = ["derive", "env"] }
 alloy-primitives = { workspace = true }
 clap-verbosity-flag = { workspace = true }
 edw-core = { workspace = true }
+edw-executor = { workspace = true }
 edw-network = { workspace = true }
 edw-primitives = { workspace = true }
 edw-signer = { workspace = true }
 edw-signer-private-key = { workspace = true }
 edw-store = { workspace = true }
 edw-vault = { workspace = true }
+edw-vault-address = { workspace = true }
 libc = "0.2"
 rpassword = { workspace = true }
 zeroize = { workspace = true }

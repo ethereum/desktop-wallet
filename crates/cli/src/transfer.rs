@@ -1,13 +1,13 @@
-use std::{fmt, sync::Arc};
+use std::{fmt, sync::Arc, time::Duration};
 
-use alloy_primitives::{Address, Bytes, U256};
+use alloy_primitives::{Address, U256};
+use anyhow::Context;
 use clap::Args;
 use edw_core::{
     asset::{
-        Erc20Asset, NATIVE_DECIMALS, erc20_balance, format_amount, format_eth, parse_amount,
-        simulate_transfer, transfer_call,
+        Erc20Asset, NATIVE_DECIMALS, format_amount, format_eth, parse_amount, simulate_transfer,
     },
-    broadcast::{PreparedTransaction, prepare_call, submit_prepared, submit_user_operation},
+    broadcast::submit_user_operation,
     external_signer::ExternalSignerRecord,
     instance::Instance,
     profile::ProfileRecord,
@@ -18,9 +18,11 @@ use edw_core::{
     stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
     vault::DerivedAddress,
 };
+use edw_executor::ExecutorError;
 use edw_network::NetworkEndpoint;
-use edw_primitives::Call;
-use edw_signer::EcdsaSigner;
+use edw_primitives::{AssetId, Call, NetworkId};
+use edw_vault::Vault;
+use edw_vault_address::AddressVault;
 use serde::Serialize;
 
 use crate::{
@@ -35,6 +37,9 @@ use crate::{
         ensure_phrase, first_bundler, mnemonic, parse_address,
     },
 };
+
+/// How long to wait for a sent transfer to be mined.
+const INCLUSION_TIMEOUT: Duration = Duration::from_mins(2);
 
 #[derive(Args, Debug)]
 pub struct TransferArgs {
@@ -55,7 +60,7 @@ pub struct TransferArgs {
     asset: Option<String>,
     #[command(flatten)]
     profile: ProfileArg,
-    /// Print the transaction and its fee estimate, then stop without sending.
+    /// Print the call and its fee estimate, then stop without sending.
     #[arg(long)]
     dry_run: bool,
     #[command(flatten)]
@@ -85,27 +90,11 @@ struct UnsignedLines {
     target: String,
     value: String,
     data: String,
-    nonce: u64,
-    gas_limit: u64,
-    max_fee_per_gas_gwei: String,
-    max_priority_fee_per_gas_gwei: String,
 }
 
 enum Asset {
     Eth,
     Erc20(Erc20Asset),
-}
-
-struct Source {
-    index: u32,
-    address: Address,
-    payer: Payer,
-}
-
-enum Payer {
-    Key(Arc<dyn EcdsaSigner>),
-    /// Connected only to sign, so that a dry run needs no device.
-    External(ExternalSignerRecord),
 }
 
 struct Plan<'a> {
@@ -123,7 +112,7 @@ struct Plan<'a> {
 
 impl Report for TransferReport {
     const KIND: &'static str = "edw/transfer";
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
 }
 
 impl fmt::Display for TransferReport {
@@ -147,14 +136,6 @@ impl fmt::Display for TransferReport {
             writeln!(f, "target {}", unsigned.target)?;
             writeln!(f, "value {} ETH", unsigned.value)?;
             writeln!(f, "data {}", unsigned.data)?;
-            writeln!(f, "nonce {}", unsigned.nonce)?;
-            writeln!(f, "gas limit {}", unsigned.gas_limit)?;
-            writeln!(f, "max fee per gas {} gwei", unsigned.max_fee_per_gas_gwei)?;
-            writeln!(
-                f,
-                "max priority fee per gas {} gwei",
-                unsigned.max_priority_fee_per_gas_gwei
-            )?;
         }
         if let Some(fee) = &self.fee {
             writeln!(f, "fee {fee} ETH")?;
@@ -179,6 +160,18 @@ impl Asset {
         match self {
             Self::Eth => "ETH",
             Self::Erc20(asset) => &asset.symbol,
+        }
+    }
+
+    const fn id(&self, network: NetworkId) -> AssetId {
+        match self {
+            Self::Eth => AssetId::Native {
+                chain_id: network.0,
+            },
+            Self::Erc20(asset) => AssetId::Erc20 {
+                chain_id: network.0,
+                address: asset.address,
+            },
         }
     }
 
@@ -327,7 +320,7 @@ async fn source(
     plan: &Plan<'_>,
     external: Option<ExternalSignerRecord>,
     from: &str,
-) -> Result<Source, anyhow::Error> {
+) -> Result<DerivedAddress, anyhow::Error> {
     let profile_index = plan.profile.profile_index;
     let Some(external) = external else {
         let phrase = mnemonic(plan.instance, plan.profile).await?;
@@ -336,10 +329,9 @@ async fn source(
         } else {
             account_by_address(&phrase, profile_index, from)?
         };
-        return Ok(Source {
-            index: account.index,
+        return Ok(DerivedAddress {
             address: account.address,
-            payer: Payer::Key(account.signer),
+            index: account.index,
         });
     };
     let stored = plan.instance.stored_address_accounts(plan.profile).await?;
@@ -361,11 +353,7 @@ async fn source(
             )
         }
     };
-    Ok(Source {
-        index,
-        address,
-        payer: Payer::External(external),
-    })
+    Ok(DerivedAddress { address, index })
 }
 
 /// Finds `address` among the handed-out indices that have no address vault yet.
@@ -462,34 +450,28 @@ fn pick_asset(tracked: &[Erc20Asset], input: Input) -> Result<Asset, anyhow::Err
     })
 }
 
-async fn from_account(plan: &Plan<'_>, source: Source) -> Result<(), anyhow::Error> {
+async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), anyhow::Error> {
     let endpoint = plan.endpoint.as_ref();
-    let Source {
-        index,
-        address,
-        payer,
-    } = source;
-    let call = match &plan.asset {
-        Asset::Eth => Call::new(plan.to.address, Bytes::new(), plan.amount),
-        Asset::Erc20(asset) => {
-            let held = erc20_balance(endpoint, asset.address, address).await?;
-            if held < plan.amount {
-                anyhow::bail!(
-                    "{} holds {} {}, which does not cover {} {}; add {} {}",
-                    address,
-                    plan.asset.format(held),
-                    asset.symbol,
-                    plan.asset.format(plan.amount),
-                    asset.symbol,
-                    plan.asset.format(plan.amount - held),
-                    asset.symbol
-                );
-            }
-            let transfer = transfer_call(asset.address, plan.to.address, plan.amount);
-            simulate_transfer(endpoint, address, &transfer).await?;
-            transfer
+    let DerivedAddress { address, index } = account;
+    let vault = AddressVault::new(address, plan.endpoint.clone());
+    let asset_id = plan.asset.id(plan.instance.network().id);
+    let call = vault.transfer(plan.to.address, &asset_id, plan.amount);
+    if let Asset::Erc20(asset) = &plan.asset {
+        let held = vault.balance(&asset_id).await?;
+        if held < plan.amount {
+            anyhow::bail!(
+                "{} holds {} {}, which does not cover {} {}; add {} {}",
+                address,
+                plan.asset.format(held),
+                asset.symbol,
+                plan.asset.format(plan.amount),
+                asset.symbol,
+                plan.asset.format(plan.amount - held),
+                asset.symbol
+            );
         }
-    };
+        simulate_transfer(endpoint, address, &call).await?;
+    }
     let balance = endpoint.balance(address).await?;
     if balance < call.value {
         anyhow::bail!(
@@ -503,8 +485,13 @@ async fn from_account(plan: &Plan<'_>, source: Source) -> Result<(), anyhow::Err
     if let Some(announce_call) = &plan.announce_call {
         return from_account_batched(plan, index, address, &[announce_call.clone(), call]).await;
     }
-    let prepared = prepare_call(endpoint, address, &call).await?;
-    let needed = call.value + prepared.max_fee();
+    let executor = plan
+        .instance
+        .executor_for(plan.profile, &account, &plan.endpoint)
+        .await?;
+    let prepared = executor.prepare(std::slice::from_ref(&call)).await?;
+    let max_fee = prepared.fee.max;
+    let needed = call.value + max_fee;
     if balance < needed {
         anyhow::bail!(
             "{} holds {} ETH, but this transfer needs up to {} ETH: {} ETH sent plus up to {} ETH of gas; add {} ETH",
@@ -512,48 +499,47 @@ async fn from_account(plan: &Plan<'_>, source: Source) -> Result<(), anyhow::Err
             format_eth(balance),
             format_eth(needed),
             format_eth(call.value),
-            format_eth(prepared.max_fee()),
+            format_eth(max_fee),
             format_eth(needed - balance)
         );
     }
 
     let mut report = plan.report(address.to_string(), Some(index));
     if plan.args.dry_run {
-        report.unsigned = Some(unsigned(&call, &prepared));
-        report.max_fee = Some(format_eth(prepared.max_fee()));
+        report.unsigned = Some(unsigned(&call));
+        report.max_fee = Some(format_eth(max_fee));
         return report.emit(plan.global.mode());
     }
     let summary = format!(
-        "Transfer {} {} from {} ({}) to {}.\nGas, up to {} ETH, is paid by that same account.",
+        "Transfer {} {} from {} ({}) to {}.\nGas, up to {} ETH, is paid by that same account.\nIt installs the 7702 delegation if missing.",
         plan.asset.format(plan.amount),
         plan.asset.symbol(),
         index,
         address,
         plan.to,
-        format_eth(prepared.max_fee())
+        format_eth(max_fee)
     );
     if !confirm(plan.input, &plan.args.consent, &summary)? {
         declined();
         return Ok(());
     }
-    let signer: Arc<dyn EcdsaSigner> = match payer {
-        Payer::Key(signer) => signer,
-        Payer::External(external) => {
-            let device = connect_seed_device(&external).await?;
-            let signer = device.account(index, plan.profile.profile_index).await?;
-            eprintln!("Confirm the transaction on the hardware wallet.");
-            signer
-        }
-    };
-    let included = match submit_prepared(endpoint, signer, prepared).await {
-        Ok(included) => included,
-        Err(error) if error.is_rejected() => {
+    let id = match executor.execute(prepared).await {
+        Ok(id) => id,
+        Err(ExecutorError::Rejected) => {
             anyhow::bail!("rejected on the hardware wallet; nothing was broadcast")
         }
         Err(error) => return Err(error.into()),
     };
-    report.fee = Some(format_eth(included.fee));
-    report.transaction = Some(included.hash.to_string());
+    let receipt = executor
+        .await_call(id, INCLUSION_TIMEOUT)
+        .await
+        .with_context(|| format!("transaction {} was sent and may still be mined", id.0))?;
+    if !receipt.status {
+        anyhow::bail!("transaction {} reverted", receipt.transaction_hash);
+    }
+    let fee = U256::from(receipt.gas_used) * U256::from(receipt.gas_price);
+    report.fee = Some(format_eth(fee));
+    report.transaction = Some(receipt.transaction_hash.to_string());
     report.emit(plan.global.mode())
 }
 
@@ -600,21 +586,11 @@ async fn from_account_batched(
     report.emit(plan.global.mode())
 }
 
-fn unsigned(call: &Call, prepared: &PreparedTransaction) -> UnsignedLines {
-    let gwei = |wei: u128| format_amount(U256::from(wei), 9).unwrap_or_else(|_| wei.to_string());
+fn unsigned(call: &Call) -> UnsignedLines {
     UnsignedLines {
         target: call.target.to_string(),
         value: format_eth(call.value),
         data: call.data.to_string(),
-        nonce: prepared.request.nonce.unwrap_or_default(),
-        gas_limit: prepared.gas_limit(),
-        max_fee_per_gas_gwei: gwei(prepared.max_fee_per_gas()),
-        max_priority_fee_per_gas_gwei: gwei(
-            prepared
-                .request
-                .max_priority_fee_per_gas
-                .unwrap_or_default(),
-        ),
     }
 }
 
