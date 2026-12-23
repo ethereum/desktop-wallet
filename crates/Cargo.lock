@@ -2807,33 +2807,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "edw-vault-simple"
-version = "0.0.1"
-dependencies = [
- "alloy-contract",
- "alloy-network",
- "alloy-node-bindings",
- "alloy-primitives",
- "alloy-provider",
- "alloy-rpc-types-eth",
- "alloy-signer-local",
- "alloy-sol-types",
- "async-trait",
- "edw-executor",
- "edw-executor-simple",
- "edw-network",
- "edw-primitives",
- "edw-signer",
- "edw-signer-private-key",
- "edw-simple-delegate",
- "edw-vault",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
