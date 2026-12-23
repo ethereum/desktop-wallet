@@ -32,6 +32,8 @@ pub struct SimpleExecutor {
 pub enum SimpleExecutorError {
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
+    #[error("the smart account implementation {0} is missing on this network")]
+    MissingImplementation(Address),
     #[error("transaction failed with status code")]
     TransactionFailed,
 }
@@ -54,6 +56,10 @@ impl SimpleExecutor {
         implementation: Address,
         provider: Arc<dyn NetworkEndpoint>,
     ) -> Result<Self, SimpleExecutorError> {
+        if provider.code_at(implementation).await?.is_empty() {
+            return Err(SimpleExecutorError::MissingImplementation(implementation));
+        }
+
         let account = Simple7702Account::new(
             EndpointReader(provider.clone()),
             signer.address(),
@@ -68,17 +74,17 @@ impl SimpleExecutor {
         })
     }
 
-    /// The account's state once `authorization` has delegated it.
-    fn delegated_state(&self, authorization: &Authorization) -> StateOverride {
-        let code = [
-            EIP7702_DELEGATION_DESIGNATOR.as_slice(),
-            authorization.address.as_slice(),
-        ]
-        .concat();
-        StateOverride::from_iter([(
-            self.account.address(),
-            AccountOverride::default().with_code(code),
-        )])
+    fn estimate_state(&self, authorization: Option<&Authorization>) -> StateOverride {
+        let mut account = AccountOverride::default().with_balance(U256::MAX >> 1);
+        if let Some(authorization) = authorization {
+            let code = [
+                EIP7702_DELEGATION_DESIGNATOR.as_slice(),
+                authorization.address.as_slice(),
+            ]
+            .concat();
+            account = account.with_code(code);
+        }
+        StateOverride::from_iter([(self.account.address(), account)])
     }
 }
 
@@ -106,10 +112,7 @@ impl Executor for SimpleExecutor {
             .self_authorization()
             .await
             .map_err(ExecutorError::other)?;
-        let overrides = authorization
-            .as_ref()
-            .map(|authorization| self.delegated_state(authorization))
-            .unwrap_or_default();
+        let overrides = self.estimate_state(authorization.as_ref());
 
         let mut filled = self
             .provider
