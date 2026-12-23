@@ -13,24 +13,20 @@ use crate::{
     session::{self, Session, SessionFile},
 };
 
-/// Where a script may pass the decryption password. Any process running as the user can read
-/// it, so interactive use should rely on the session instead.
-const PASSWORD_ENV: &str = "EDW_DECRYPTION_PASSWORD";
-
-const MISSING_PASSWORD: &str =
-    "no decryption password; set EDW_DECRYPTION_PASSWORD or pipe it on stdin";
-
 #[derive(Args, Debug)]
 pub struct UnlockArgs {
-    /// Network to unlock: `mainnet`, `sepolia`, `local`, or any numeric network id. Unlocks
-    /// this network and locks every other.
-    #[arg(long, default_value = "mainnet")]
-    network: NetworkId,
+    /// Network to unlock.
+    ///
+    /// Valid values are `mainnet`, `sepolia`, `local`, or any numeric network id.
+    ///
+    /// Default is `mainnet`.
+    #[arg(long)]
+    network: Option<NetworkId>,
 }
 
 #[derive(Serialize)]
 struct UnlockReport {
-    network: String,
+    network: NetworkId,
     created: Option<String>,
     already_unlocked: bool,
     locked: Option<String>,
@@ -44,70 +40,35 @@ impl Report for UnlockReport {
     const VERSION: u32 = 2;
 }
 
-impl fmt::Display for UnlockReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(dir) = &self.created {
-            writeln!(f, "Encrypted store created at {dir}.")?;
-            writeln!(
-                f,
-                "Mainnet and Sepolia start on an active RPC named publicnode (500ms between calls), and the public Pimlico bundler. Add another RPC with `edw network rpc add <name> --url <url>`."
-            )?;
-            writeln!(
-                f,
-                "Create a profile with `edw profile new` or `edw profile import`."
-            )?;
-        }
-
-        if let Some(error) = &self.session_error {
-            writeln!(
-                f,
-                "Password accepted, but a session could not be saved: {error}"
-            )?;
-            return write!(
-                f,
-                "Each command will ask for the password again at a terminal, or read {PASSWORD_ENV}."
-            );
-        }
-
-        if self.already_unlocked {
-            write!(f, "Already unlocked for {}.", self.network)
-        } else if let Some(locked) = &self.locked {
-            write!(
-                f,
-                "Unlocked {}; {locked} is now locked. Run `edw lock` to lock the wallet.",
-                self.network
-            )
-        } else {
-            write!(
-                f,
-                "Unlocked {}. Run `edw lock` to lock the wallet.",
-                self.network
-            )
-        }
-    }
-}
-
 impl UnlockArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let data_dir = global.data_dir();
-        let network = self.network;
-        let existed = data_dir.has_instance(network);
+        let network_id = match self.network {
+            Some(network) => network,
+            None if data_dir.instances().is_empty() => NetworkId::MAINNET,
+            None => choose_network(global.input(), &data_dir)?,
+        };
+        let instance_exists = data_dir.has_instance(network_id);
         let sessions = SessionFile::runtime();
         let previous = sessions.load_if_present();
         let previous_network = previous.as_ref().map(|s| s.network);
 
-        let password = password(&data_dir, network, global.input()).await?;
-        let was_same = previous.is_some_and(|s| {
-            s.network == network && s.data_dir == data_dir.path() && s.password == password
-        });
-        Instance::open_or_create(&data_dir, network, password.as_bytes()).await?;
-
-        let session = Session {
-            data_dir: data_dir.path().to_path_buf(),
-            network,
-            password,
+        let password = if let Some(password) = env_password() {
+            password
+        } else if let Some(password) = cached_password(network_id, &data_dir).await {
+            password
+        } else if instance_exists {
+            prompt_password(global.input(), "Decryption password: ")?
+        } else {
+            Self::setup(global.input(), network_id, &data_dir)?
         };
-        let session_error = match sessions.store(&session) {
+
+        Instance::open_or_create(&data_dir, network_id, password.as_bytes()).await?;
+
+        let was_same = previous.is_some_and(|s| {
+            s.network == network_id && s.data_dir == data_dir.path() && s.password == password
+        });
+        let session_error = match store_session(&sessions, &data_dir, network_id, password) {
             Ok(()) => None,
             Err(error) => {
                 if let Some(previous) = previous_network
@@ -124,39 +85,82 @@ impl UnlockArgs {
             }
         };
         let held = session_error.is_none();
+
         UnlockReport {
-            network: network.to_string(),
-            created: (!existed).then(|| data_dir.instance_dir(network).display().to_string()),
+            network: network_id,
+            created: (!instance_exists)
+                .then(|| data_dir.instance_dir(network_id).display().to_string()),
             already_unlocked: held && was_same,
             locked: previous_network
-                .filter(|previous| held && *previous != network)
+                .filter(|previous| held && *previous != network_id)
                 .map(|previous| previous.to_string()),
             session_held: held,
             session_error,
         }
         .emit(global.mode())
     }
+
+    fn setup(
+        input: Input,
+        network_id: NetworkId,
+        data_dir: &DataDir,
+    ) -> Result<Zeroizing<String>, anyhow::Error> {
+        if input == Input::Disabled {
+            return Err(failure::locked("input is disabled"));
+        }
+
+        eprintln!(
+            "No wallet instance exists for network {} at {}.",
+            network_id,
+            data_dir.instance_dir(network_id).display()
+        );
+        eprintln!("A decryption password must be set up before anything can be stored.");
+        eprintln!("There is no recovery path if it is lost: the data is encrypted under it alone.");
+
+        let password = prompt_password(input, "Decryption password: ")?;
+
+        if input == Input::Terminal {
+            // Confirm manually entered passwords
+            let confirmation = prompt_password(input, "Confirm decryption password: ")?;
+
+            if password != confirmation {
+                return Err(failure::locked("passwords do not match"));
+            }
+        }
+
+        Ok(password)
+    }
 }
 
-/// Unlocks an existing instance at a terminal, for a command that found no session.
-///
-/// Picks the only instance under `data_dir`, or asks which one when there are several, and
-/// keeps the session as `edw unlock` would. Creates nothing.
-pub async fn prompt_unlock(data_dir: &DataDir, input: Input) -> Result<Instance, anyhow::Error> {
-    let network = choose_network(data_dir, input)?;
+/// Opens an existing instance for a command.
+pub async fn open(input: Input, data_dir: &DataDir) -> Result<Instance, anyhow::Error> {
+    let sessions = SessionFile::runtime();
+    if let Some(session) = sessions.load_if_present()
+        && session.data_dir == data_dir.path()
+        && let Some(instance) = sessions.open(&session).await?
+    {
+        return Ok(instance);
+    }
+
+    if let Some(password) = env_password() {
+        let network = choose_network(input, data_dir)?;
+        return Ok(Instance::open(data_dir, network, password.as_bytes()).await?);
+    }
+
+    if input != Input::Terminal {
+        return Err(failure::locked(if session::can_hold() {
+            "wallet is locked; run `edw unlock` or set EDW_DECRYPTION_PASSWORD"
+        } else {
+            "wallet is locked, and no session can be held here; set EDW_DECRYPTION_PASSWORD"
+        }));
+    }
+
+    let network = choose_network(input, data_dir)?;
     eprintln!("Wallet is locked; unlocking {network}.");
-    let password = input
-        .secret("Decryption password: ")?
-        .filter(|password| !password.is_empty())
-        .ok_or_else(|| failure::locked("no decryption password was entered"))?;
+    let password = prompt_password(input, "Decryption password: ")?;
     let instance = Instance::open(data_dir, network, password.as_bytes()).await?;
-    let session = Session {
-        data_dir: data_dir.path().to_path_buf(),
-        network,
-        password,
-    };
     if session::can_hold()
-        && let Err(error) = SessionFile::runtime().store(&session)
+        && let Err(error) = store_session(&sessions, data_dir, network, password)
     {
         eprintln!(
             "Password accepted, but a session could not be saved: {}",
@@ -166,8 +170,16 @@ pub async fn prompt_unlock(data_dir: &DataDir, input: Input) -> Result<Instance,
     Ok(instance)
 }
 
+/// The session's network when it is for `data_dir`, else the one from [`choose_network`].
+pub fn session_network(input: Input, data_dir: &DataDir) -> Result<NetworkId, anyhow::Error> {
+    match SessionFile::runtime().load_if_present() {
+        Some(session) if session.data_dir == data_dir.path() => Ok(session.network),
+        _ => choose_network(input, data_dir),
+    }
+}
+
 /// The only instance under `data_dir`, or the one picked when there are several.
-pub fn choose_network(data_dir: &DataDir, input: Input) -> Result<NetworkId, anyhow::Error> {
+fn choose_network(input: Input, data_dir: &DataDir) -> Result<NetworkId, anyhow::Error> {
     match data_dir.instances().as_slice() {
         [] => anyhow::bail!(
             "no wallet instance at {}; run `edw unlock`",
@@ -175,13 +187,13 @@ pub fn choose_network(data_dir: &DataDir, input: Input) -> Result<NetworkId, any
         ),
         [only] => Ok(*only),
         several => {
-            let choices: Vec<Choice> = several
+            let choices: Vec<_> = several
                 .iter()
                 .map(|network| Choice::unrecorded(network.to_string()))
                 .collect();
-            let choice = input
-                .choose("Select a network to unlock:", &choices)?
-                .ok_or_else(|| {
+
+            let choice = input.choose("Select a network to unlock:", &choices)?;
+            let choice = choice.ok_or_else(|| {
                     failure::usage(if session::can_hold() {
                         "several wallet instances exist; run `edw unlock --network <name or id>`"
                     } else {
@@ -193,93 +205,78 @@ pub fn choose_network(data_dir: &DataDir, input: Input) -> Result<NetworkId, any
     }
 }
 
-/// The decryption password from [`PASSWORD_ENV`], when it is set.
-pub fn env_password() -> Result<Option<Zeroizing<String>>, anyhow::Error> {
-    std::env::var_os(PASSWORD_ENV)
-        .map(|value| {
-            value
-                .into_string()
-                .map(Zeroizing::new)
-                .map_err(|_| failure::usage(format!("{PASSWORD_ENV} is not valid UTF-8")))
-        })
-        .transpose()
+fn env_password() -> Option<Zeroizing<String>> {
+    std::env::var("EDW_DECRYPTION_PASSWORD")
+        .ok()
+        .filter(|p| !p.is_empty())
+        .map(Zeroizing::new)
 }
 
-/// The decryption password, from the environment, the session, or `input`.
-async fn password(
-    data_dir: &DataDir,
-    network: NetworkId,
-    input: Input,
-) -> Result<Zeroizing<String>, anyhow::Error> {
-    if let Some(password) = env_password()? {
-        return Ok(password);
-    }
-
-    // Only a stale session is skipped; other open errors are left to `open_or_create`, which
-    // repairs a missing network record.
+async fn cached_password(network_id: NetworkId, data_dir: &DataDir) -> Option<Zeroizing<String>> {
     let sessions = SessionFile::runtime();
-    if let Some(session) = sessions.load_if_present()
-        && session.network == network
-        && session.data_dir == data_dir.path()
-        && !matches!(sessions.open(&session).await, Ok(None))
-    {
-        return Ok(session.password);
+    let session = sessions.load_if_present()?;
+    if session.network != network_id || session.data_dir != data_dir.path() {
+        return None;
     }
 
-    if data_dir.has_instance(network) {
-        input
-            .secret("Decryption password: ")?
-            .filter(|password| !password.is_empty())
-            .ok_or_else(|| failure::locked(MISSING_PASSWORD))
-    } else {
-        setup(data_dir, network, input)
+    // `open_or_create` repairs or reports any other error.
+    if matches!(sessions.open(&session).await, Ok(None)) {
+        return None;
     }
+    Some(session.password)
 }
 
-/// Walks a first run through choosing a decryption password.
-fn setup(
+fn prompt_password(input: Input, label: &str) -> Result<Zeroizing<String>, anyhow::Error> {
+    input
+        .secret(label)?
+        .filter(|password| !password.is_empty())
+        .ok_or_else(|| failure::locked("no password entered"))
+}
+
+fn store_session(
+    sessions: &SessionFile,
     data_dir: &DataDir,
     network: NetworkId,
-    input: Input,
-) -> Result<Zeroizing<String>, anyhow::Error> {
-    if input == Input::Disabled {
-        return Err(failure::locked(format!(
-            "{MISSING_PASSWORD}; nothing was created"
-        )));
-    }
-    eprintln!(
-        "No wallet instance exists for {network} at {}.",
-        data_dir.instance_dir(network).display()
-    );
-    eprintln!("A decryption password must be set up before anything can be stored.");
-    eprintln!("There is no recovery path if it is lost: the data is encrypted under it alone.");
+    password: Zeroizing<String>,
+) -> Result<(), anyhow::Error> {
+    sessions.store(&Session {
+        data_dir: data_dir.path().to_path_buf(),
+        network,
+        password,
+    })
+}
 
-    let password = input
-        .secret("New decryption password: ")?
-        .ok_or_else(|| failure::locked(MISSING_PASSWORD))?;
-    if password.is_empty() && input == Input::Piped {
-        return Err(failure::locked(format!(
-            "{MISSING_PASSWORD}; nothing was created"
-        )));
-    }
-    if password.is_empty() {
-        return Err(failure::usage(
-            "the decryption password cannot be empty; nothing was created",
-        ));
-    }
-
-    // Only a typed password can hold a typo worth catching; piped stdin would just be
-    // repeating itself.
-    if input == Input::Terminal {
-        let confirmation = input
-            .secret("Confirm decryption password: ")?
-            .ok_or_else(|| failure::locked(MISSING_PASSWORD))?;
-        if password.as_str() != confirmation.as_str() {
-            return Err(failure::usage(
-                "the passwords do not match; nothing was created",
-            ));
+impl fmt::Display for UnlockReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.already_unlocked {
+            writeln!(f, "Already unlocked for {}.", self.network)?;
+            return Ok(());
         }
-    }
 
-    Ok(password)
+        if let Some(dir) = &self.created {
+            writeln!(f, "Encrypted store created at {dir}.")?;
+        }
+
+        if let Some(error) = &self.session_error {
+            writeln!(
+                f,
+                "Password accepted, but a session could not be saved: {error}"
+            )?;
+        }
+
+        if let Some(locked) = &self.locked {
+            write!(
+                f,
+                "Unlocked {}. {locked} is now locked. Run `edw lock` to lock the wallet.",
+                self.network
+            )?;
+            return Ok(());
+        }
+
+        write!(
+            f,
+            "Unlocked {}. Run `edw lock` to lock the wallet.",
+            self.network
+        )
+    }
 }
