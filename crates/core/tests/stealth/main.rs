@@ -1,12 +1,13 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use alloy_primitives::{Address, Bytes, U256};
 use alloy_provider::Provider;
 use edw_core::{
-    broadcast::{prepare_call, submit_prepared, submit_user_operation},
     mnemonic::Mnemonic,
     stealth::{announce_call, get_registered_meta_address, new_announcement, register_keys_call},
 };
+use edw_executor::Executor;
+use edw_executor_simple::SimpleExecutor;
 use edw_network::SimpleNetworkEndpoint;
 use edw_primitives::Call;
 use edw_signer_private_key::PrivateKeySigner;
@@ -28,32 +29,28 @@ async fn register_keys_call_registers_the_meta_address_against_its_sender()
 -> Result<(), Box<dyn std::error::Error>> {
     let fork = Fork::spawn().await?;
     fork.stealth().await?;
+    fork.entry_point().await?;
     let deployment = Deployment {
         chain_id: fork.chain_id(),
         deployed_block: 0,
         ..Deployment::ETHEREUM
     };
-    let network_endpoint = SimpleNetworkEndpoint::new(fork.provider());
+    let endpoint = Arc::new(SimpleNetworkEndpoint::new(fork.provider()));
     let meta_address = Mnemonic::parse(PHRASE)?.stealth_meta_address_scheme_3(0)?;
     let registrant = fork.signer(1)?;
-    let prepared_transaction = prepare_call(
-        &network_endpoint,
-        registrant.address(),
-        &register_keys_call(&deployment, &meta_address),
-    )
-    .await?;
+    let signer = Arc::new(PrivateKeySigner::from_signing_key(
+        registrant.credential().clone(),
+    ));
+    let executor = SimpleExecutor::new(signer, endpoint.clone()).await?;
+    let prepared = executor
+        .prepare(&[register_keys_call(&deployment, &meta_address)])
+        .await?;
 
-    submit_prepared(
-        &network_endpoint,
-        Arc::new(PrivateKeySigner::from_signing_key(
-            registrant.credential().clone(),
-        )),
-        prepared_transaction,
-    )
-    .await?;
+    let id = executor.execute(prepared).await?;
+    executor.await_call(id, Duration::from_secs(30)).await?;
 
     let registered_meta_address =
-        get_registered_meta_address(&network_endpoint, &deployment, registrant.address()).await?;
+        get_registered_meta_address(endpoint.as_ref(), &deployment, registrant.address()).await?;
     assert_eq!(
         SchemeId3::meta_to_bytes(&registered_meta_address),
         SchemeId3::meta_to_bytes(&meta_address)
@@ -62,22 +59,24 @@ async fn register_keys_call_registers_the_meta_address_against_its_sender()
 }
 
 #[tokio::test]
-#[ignore = "run with alto on PATH and `cargo test -- --ignored`"]
-async fn announce_call_and_payment_in_one_user_operation_reach_the_recipient()
+#[ignore = "run with `cargo test -- --ignored`"]
+async fn announce_call_and_payment_in_one_transaction_reach_the_recipient()
 -> Result<(), Box<dyn std::error::Error>> {
     let fork = Fork::spawn().await?;
     fork.stealth().await?;
+    fork.entry_point().await?;
     let deployment = Deployment {
         chain_id: fork.chain_id(),
         deployed_block: 0,
         ..Deployment::ETHEREUM
     };
     let provider = fork.provider();
-    let network_endpoint = SimpleNetworkEndpoint::new(provider.clone());
-    let bundler_urls = vec![fork.alto().await?.url().as_str().parse()?];
+    let endpoint = Arc::new(SimpleNetworkEndpoint::new(provider.clone()));
     let secret = Mnemonic::parse(PHRASE)?.stealth_secret_scheme_3(0)?;
     let recipient = Account::from_secret(&secret)?;
-    let sender = PrivateKeySigner::from_signing_key(fork.signer(1)?.credential().clone());
+    let sender = Arc::new(PrivateKeySigner::from_signing_key(
+        fork.signer(1)?.credential().clone(),
+    ));
     let amount = U256::from(10_u64.pow(16));
     let announcement = new_announcement(recipient.meta_address())?;
     let stealth_address = Address::from(announcement.stealth_address);
@@ -86,7 +85,11 @@ async fn announce_call_and_payment_in_one_user_operation_reach_the_recipient()
         Call::new(stealth_address, Bytes::new(), amount),
     ];
 
-    submit_user_operation(&network_endpoint, &sender, &calls, &bundler_urls).await?;
+    let executor = SimpleExecutor::new(sender, endpoint).await?;
+    let id = executor.execute(executor.prepare(&calls).await?).await?;
+    let receipt = executor.await_call(id, Duration::from_secs(30)).await?;
+
+    assert!(receipt.status);
 
     assert_eq!(provider.get_balance(stealth_address).await?, amount);
     let scanner = recipient.scanner()?;

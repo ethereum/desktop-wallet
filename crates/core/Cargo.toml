@@ -11,7 +11,6 @@ edw-network = { workspace = true }
 edw-primitives = { workspace = true }
 edw-signer = { workspace = true }
 edw-signer-private-key = { workspace = true }
-edw-simple-delegate = { workspace = true }
 edw-store = { workspace = true }
 edw-store-redb = { workspace = true }
 edw-vault = { workspace = true }
@@ -40,14 +39,12 @@ alloy-eips = { workspace = true }
 alloy-ens = { workspace = true }
 alloy-sol-types = { workspace = true }
 alloy-rpc-types-eth = { workspace = true }
-alloy-network = { workspace = true }
 alloy-signer-local = { workspace = true }
 
 [dev-dependencies]
 edw-network = { workspace = true, features = ["test-support"] }
 postcard = { workspace = true, features = ["use-std"] }
 serde_json = { workspace = true }
-alloy-node-bindings = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 kohaku-fork-kit = { workspace = true }
 
