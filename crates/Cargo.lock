@@ -2729,28 +2729,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "edw-simple-delegate"
-version = "0.0.1"
-dependencies = [
- "alloy-contract",
- "alloy-dyn-abi",
- "alloy-eips",
- "alloy-node-bindings",
- "alloy-primitives",
- "alloy-provider",
- "alloy-rpc-types-eth",
- "alloy-signer-local",
- "alloy-sol-types",
- "edw-network",
- "edw-primitives",
- "edw-signer",
- "serde",
- "thiserror 2.0.21",
- "tokio",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "edw-store"
 version = "0.0.1"
 dependencies = [

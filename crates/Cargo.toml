@@ -1,5 +1,20 @@
 [workspace]
-members = ["bin", "core", "cli", "executor", "executor-simple", "network", "primitives", "signer", "signer-private-key", "simple-delegate", "store", "store-redb", "vault", "vault-address", "vault-stealth"]
+members = [
+    "bin", 
+    "core", 
+    "cli", 
+    "executor", 
+    "executor-simple", 
+    "network", 
+    "primitives", 
+    "signer", 
+    "signer-private-key", 
+    "store", 
+    "store-redb", 
+    "vault", 
+    "vault-address", 
+    "vault-stealth",
+]
 resolver = "2"
 
 [workspace.dependencies]
@@ -11,7 +26,6 @@ edw-network = { path = "network/" }
 edw-primitives = { path = "primitives/" }
 edw-signer = {path = "signer/"}
 edw-signer-private-key = { path = "signer-private-key/" }
-edw-simple-delegate = { path = "simple-delegate/" }
 edw-store = { path = "store/" }
 edw-store-redb = { path = "store-redb/" }
 edw-vault = {path = "vault/"}
