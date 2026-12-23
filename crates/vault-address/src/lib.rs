@@ -2,16 +2,17 @@
 
 use std::sync::Arc;
 
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{Address, Bytes, U256};
 use alloy_rpc_types_eth::TransactionRequest;
 use alloy_sol_types::{SolCall, sol};
 use edw_network::{NetworkEndpoint, NetworkEndpointError};
-use edw_primitives::AssetId;
+use edw_primitives::{AssetId, Call};
 use edw_vault::{Vault, VaultError, Visibility};
 
 sol!(
     contract Erc20 {
         function balanceOf(address) external view returns (uint256);
+        function transfer(address to, uint256 amount) external returns (bool);
     }
 );
 
@@ -33,6 +34,24 @@ impl AddressVault {
     #[must_use]
     pub fn new(address: Address, provider: Arc<dyn NetworkEndpoint>) -> Self {
         Self { address, provider }
+    }
+
+    /// Returns the Ethereum address associated with this vault.
+    #[must_use]
+    pub fn address(&self) -> Address {
+        self.address
+    }
+
+    /// Creates a call to transfer the specified `amount` of the given `asset` to the `to` address.
+    #[must_use]
+    pub fn transfer(&self, to: Address, asset: &AssetId, amount: U256) -> Call {
+        match asset {
+            AssetId::Native { .. } => Call::new(to, Bytes::new(), amount),
+            AssetId::Erc20 { address, .. } => {
+                let calldata = Erc20::transferCall::new((to, amount)).abi_encode();
+                Call::new(*address, calldata.into(), U256::ZERO)
+            }
+        }
     }
 
     async fn amount(&self, asset: &AssetId) -> Result<U256, AddressVaultError> {
