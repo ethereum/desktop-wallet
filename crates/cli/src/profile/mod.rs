@@ -1,41 +1,31 @@
-use std::{
-    fmt,
-    io::{self, IsTerminal, Read},
-    path::PathBuf,
-    time::Duration,
-};
+use std::{fmt, time::Duration};
 
 use alloy_primitives::Address;
-use anyhow::Context;
-use clap::{ArgGroup, Args, Subcommand};
+use clap::{Args, Subcommand};
 use edw_core::{
-    external_signer::SeedDevice,
-    instance::{Instance, InstanceError},
-    mnemonic::{MnemonicError, scan::EoaScan},
+    external_signer::SeedDevice, instance::Instance, mnemonic::scan::EoaScan,
     profile::ProfileRecord,
 };
 use edw_network::NetworkEndpoint;
 use serde::Serialize;
-use zeroize::Zeroizing;
 
 use crate::{
     GlobalArgs, failure,
     input::{Choice, Input},
-    report::Report,
-    secret_file,
-    spend::{connect_seed_device, ensure_phrase},
-    unlock,
+    profile::{
+        import::ImportArgs, list::ListArgs, new::NewArgs, rename::RenameArgs, rescan::RescanArgs,
+        reveal_phrase::RevealPhraseArgs,
+    },
 };
 
+mod import;
+mod list;
+mod new;
+mod rename;
+mod rescan;
+mod reveal_phrase;
+
 const ON_DEVICE: &str = "which keeps its recovery phrase on the device";
-
-const PHRASE_MAX_BYTES: u64 = 4096;
-
-struct Imported {
-    profile: ProfileRecord,
-    next_unused: Option<u32>,
-    added: Vec<(u32, Address)>,
-}
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -60,63 +50,6 @@ pub struct ProfileArg {
     selector: Option<String>,
 }
 
-#[derive(Args, Debug)]
-pub struct ListArgs {}
-
-#[derive(Args, Debug)]
-#[command(group = ArgGroup::new("phrase").args(["new_phrase", "phrase_of"]))]
-pub struct NewArgs {
-    /// A name to select the profile by. Prompted for at a terminal.
-    #[arg(long)]
-    name: Option<String>,
-    /// Create the profile on a new recovery phrase.
-    #[arg(long)]
-    new_phrase: bool,
-    /// Create the profile on the recovery phrase this profile uses.
-    #[arg(long, value_name = "PROFILE")]
-    phrase_of: Option<String>,
-    /// Generate a 24-word phrase instead of 12.
-    #[arg(long, conflicts_with = "phrase_of")]
-    long_phrase: bool,
-    /// Profile index to create. Defaults to 0 on a new phrase, else the smallest unused.
-    #[arg(long, hide_short_help = true)]
-    index: Option<u32>,
-}
-
-#[derive(Args, Debug)]
-pub struct ImportArgs {
-    /// A name to select the profile by. Prompted for at a terminal.
-    #[arg(long)]
-    name: Option<String>,
-    /// Read the recovery phrase from this file instead of stdin. It must be owned by you with
-    /// mode 0400 or 0600.
-    #[arg(long, value_name = "PATH")]
-    phrase_file: Option<PathBuf>,
-    /// Profile index to create. Defaults to 0.
-    #[arg(long, hide_short_help = true, default_value_t = 0)]
-    index: u32,
-}
-
-#[derive(Args, Debug)]
-pub struct RenameArgs {
-    /// New name. Pass `-` or an empty string to clear it.
-    new_name: String,
-    #[command(flatten)]
-    profile: ProfileArg,
-}
-
-#[derive(Args, Debug)]
-pub struct RescanArgs {
-    #[command(flatten)]
-    profile: ProfileArg,
-}
-
-#[derive(Args, Debug)]
-pub struct RevealPhraseArgs {
-    #[command(flatten)]
-    profile: ProfileArg,
-}
-
 #[derive(Serialize)]
 pub struct ProfileSummary {
     mnemonic_index: u32,
@@ -127,38 +60,9 @@ pub struct ProfileSummary {
 }
 
 #[derive(Serialize)]
-struct ProfileListReport {
-    profiles: Vec<ProfileSummary>,
-}
-
-#[derive(Serialize)]
-struct NewReport {
-    profile: ProfileSummary,
-    new_phrase: bool,
-}
-
-#[derive(Serialize)]
 struct ScannedAddress {
     index: u32,
     address: String,
-}
-
-#[derive(Serialize)]
-struct ImportReport {
-    profile: ProfileSummary,
-    addresses: Vec<ScannedAddress>,
-    next_unused: Option<u32>,
-}
-
-#[derive(Serialize)]
-struct RescanReport {
-    profile: ProfileSummary,
-    added: Vec<ScannedAddress>,
-}
-
-#[derive(Serialize)]
-struct RenameReport {
-    profile: ProfileSummary,
 }
 
 impl ProfileSummary {
@@ -178,88 +82,12 @@ impl fmt::Display for ProfileSummary {
     }
 }
 
-impl Report for ProfileListReport {
-    const KIND: &'static str = "edw/profile-list";
-    const VERSION: u32 = 3;
-}
-
-impl fmt::Display for ProfileListReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.profiles.is_empty() {
-            return write!(
-                f,
-                "No profiles. Create one with `edw profile new` or `edw profile import`."
-            );
+impl From<(u32, Address)> for ScannedAddress {
+    fn from((index, address): (u32, Address)) -> Self {
+        Self {
+            index,
+            address: address.to_string(),
         }
-        let names: Vec<String> = self.profiles.iter().map(ToString::to_string).collect();
-        write!(f, "{}", names.join("\n"))
-    }
-}
-
-impl Report for NewReport {
-    const KIND: &'static str = "edw/profile-new";
-    const VERSION: u32 = 4;
-}
-
-impl fmt::Display for NewReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Created profile {}.", self.profile)
-    }
-}
-
-impl Report for ImportReport {
-    const KIND: &'static str = "edw/profile-import";
-    const VERSION: u32 = 4;
-}
-
-impl fmt::Display for ImportReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Imported profile {}.", self.profile)?;
-        if !self.addresses.is_empty() {
-            let addresses: Vec<String> = self
-                .addresses
-                .iter()
-                .map(|scanned| format!("{}: {}", scanned.index, scanned.address))
-                .collect();
-            write!(f, "\nimporting addresses {}", addresses.join(" "))?;
-        }
-        if let Some(next_unused) = self.next_unused {
-            write!(f, "\nnext unused eoa index: {next_unused}")?;
-        }
-        Ok(())
-    }
-}
-
-impl Report for RescanReport {
-    const KIND: &'static str = "edw/profile-rescan";
-    const VERSION: u32 = 4;
-}
-
-impl fmt::Display for RescanReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Rescanned profile {}.", self.profile)?;
-        if self.added.is_empty() {
-            write!(f, "\nno new addresses")?;
-        } else {
-            let addresses: Vec<String> = self
-                .added
-                .iter()
-                .map(|added| format!("{}: {}", added.index, added.address))
-                .collect();
-            write!(f, "\nadded addresses {}", addresses.join(" "))?;
-        }
-        Ok(())
-    }
-}
-
-impl Report for RenameReport {
-    const KIND: &'static str = "edw/profile-rename";
-    const VERSION: u32 = 3;
-}
-
-impl fmt::Display for RenameReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Renamed profile to {}.", self.profile)
     }
 }
 
@@ -273,275 +101,6 @@ impl Command {
             Self::Rename(args) => args.run(global).await,
             Self::RevealPhrase(args) => args.run(global).await,
         }
-    }
-}
-
-impl ListArgs {
-    pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
-        let instance = global.open().await?;
-        let mut profiles = instance.profiles().await?;
-        profiles.sort_by_key(ProfileRecord::key);
-        let mut summaries = Vec::new();
-        for profile in &profiles {
-            summaries.push(ProfileSummary::new(profile));
-        }
-        ProfileListReport {
-            profiles: summaries,
-        }
-        .emit(global.mode())
-    }
-}
-
-impl NewArgs {
-    pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
-        let instance = global.open().await?;
-        let input = global.input();
-        let shared = if self.new_phrase {
-            None
-        } else if let Some(selector) = &self.phrase_of {
-            let profile = instance.profile(selector).await?;
-            ensure_phrase(&instance, &profile, ON_DEVICE).await?;
-            Some(profile.mnemonic_index)
-        } else {
-            choose_phrase(&phrase_profiles(&instance).await?, input)?
-        };
-        if self.long_phrase && shared.is_some() {
-            return Err(failure::usage(
-                "--long-phrase only applies to a new recovery phrase",
-            ));
-        }
-        let name = prompt_profile_name(self.name.clone(), input)?;
-
-        let profile = if let Some(mnemonic_index) = shared {
-            instance
-                .add_profile(mnemonic_index, self.index, name)
-                .await?
-        } else {
-            let (mnemonic, profile) = instance
-                .generate_profile(self.long_phrase, self.index.unwrap_or(0), name)
-                .await?;
-            if global.non_interactive || !io::stdout().is_terminal() {
-                eprintln!(
-                    "The recovery phrase was not shown. Run `edw profile reveal-phrase` at a terminal to back it up."
-                );
-            } else {
-                println!("Write this recovery phrase down now.");
-                println!();
-                println!("{}", mnemonic.phrase);
-                println!();
-            }
-            profile
-        };
-        // A new phrase has never been used, but another wallet may have used a stored one.
-        let scan = if shared.is_some() {
-            scan(&instance, &profile, None).await
-        } else {
-            None
-        };
-        let first = instance.standard_address(&profile, 0).await?;
-        instance
-            .add_scanned_address_vaults(&profile, scan.as_ref(), first)
-            .await?;
-        NewReport {
-            profile: ProfileSummary::new(&profile),
-            new_phrase: shared.is_none(),
-        }
-        .emit(global.mode())
-    }
-}
-
-impl ImportArgs {
-    pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
-        let instance = global.open().await?;
-        let input = global.input();
-        let Imported {
-            profile,
-            next_unused,
-            added,
-        } = match self.import_phrase(&instance, input).await {
-            Ok(imported) => imported,
-            Err(error) => {
-                return Err(stored_seed_hint(
-                    error,
-                    &instance.profiles().await?,
-                    self.index,
-                ));
-            }
-        };
-        let addresses = added
-            .iter()
-            .map(|(index, address)| ScannedAddress {
-                index: *index,
-                address: address.to_string(),
-            })
-            .collect();
-        ImportReport {
-            profile: ProfileSummary::new(&profile),
-            addresses,
-            next_unused,
-        }
-        .emit(global.mode())
-    }
-
-    async fn import_phrase(
-        &self,
-        instance: &Instance,
-        input: Input,
-    ) -> Result<Imported, anyhow::Error> {
-        let phrase = self.phrase(input)?;
-        eprintln!("Recovery phrase entered; importing profile...");
-        let name = prompt_profile_name(self.name.clone(), input)?;
-        let (_, profile) = instance.import_profile(phrase, self.index, name).await?;
-        let scan = scan(instance, &profile, None).await;
-        let first = instance.standard_address(&profile, 0).await?;
-        let added = instance
-            .add_scanned_address_vaults(&profile, scan.as_ref(), first)
-            .await?;
-        Ok(Imported {
-            profile,
-            next_unused: scan.map(|scan| scan.next_unused),
-            added,
-        })
-    }
-
-    fn phrase(&self, input: Input) -> Result<Zeroizing<String>, anyhow::Error> {
-        if let Some(path) = &self.phrase_file {
-            return secret_file::read(path, "recovery phrase", PHRASE_MAX_BYTES);
-        }
-        if input != Input::Piped {
-            return input.secret("Recovery phrase: ")?.ok_or_else(|| {
-                failure::usage("no recovery phrase; pass --phrase-file or pipe it on stdin")
-            });
-        }
-
-        let mut phrase = Zeroizing::new(String::new());
-        io::stdin()
-            .lock()
-            .take(PHRASE_MAX_BYTES + 1)
-            .read_to_string(&mut phrase)
-            .context("error reading stdin")?;
-        if phrase.len() as u64 > PHRASE_MAX_BYTES {
-            return Err(failure::usage(format!(
-                "the recovery phrase on stdin is too large (maximum {PHRASE_MAX_BYTES} bytes)"
-            )));
-        }
-        Ok(phrase)
-    }
-}
-
-impl RescanArgs {
-    pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
-        let instance = global.open().await?;
-        let profile = self.profile.resolve(&instance, global.input()).await?;
-        let endpoint = instance.rpc().await?;
-        let added = if let Some(external) = instance.external_signer(&profile).await? {
-            let device = connect_seed_device(&external).await?;
-            let scan = scan_on(
-                &instance,
-                &profile,
-                Some(device.as_ref()),
-                endpoint.as_ref(),
-            )
-            .await?;
-            let first = device.standard_address(0, profile.profile_index).await?;
-            instance
-                .add_scanned_address_vaults(&profile, Some(&scan), first)
-                .await?
-        } else {
-            let scan = scan_on(&instance, &profile, None, endpoint.as_ref()).await?;
-            let first = instance.standard_address(&profile, 0).await?;
-            instance
-                .add_scanned_address_vaults(&profile, Some(&scan), first)
-                .await?
-        };
-        RescanReport {
-            profile: ProfileSummary::new(&profile),
-            added: added
-                .iter()
-                .map(|(index, address)| ScannedAddress {
-                    index: *index,
-                    address: address.to_string(),
-                })
-                .collect(),
-        }
-        .emit(global.mode())
-    }
-}
-
-impl RenameArgs {
-    pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
-        let instance = global.open().await?;
-        let profile = self
-            .profile
-            .resolve_by_key(&instance, global.input())
-            .await?;
-        let record = instance
-            .set_profile_name(
-                profile.mnemonic_index,
-                profile.profile_index,
-                Some(self.new_name.clone()),
-            )
-            .await?;
-        RenameReport {
-            profile: ProfileSummary::new(&record),
-        }
-        .emit(global.mode())
-    }
-}
-
-impl RevealPhraseArgs {
-    pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
-        if global.non_interactive {
-            return Err(failure::usage(
-                "profile reveal-phrase never prints the phrase with --non-interactive",
-            ));
-        }
-        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-            return Err(failure::usage(
-                "profile reveal-phrase only runs at a terminal",
-            ));
-        }
-
-        let input = global.input();
-
-        let network_id = unlock::session_network(input, &global.data_dir())?;
-        let password = input
-            .secret("Decryption password: ")?
-            .filter(|password| !password.is_empty())
-            .ok_or_else(|| failure::locked("no password entered"))?;
-        let instance = Instance::open(&global.data_dir(), network_id, password.as_bytes()).await?;
-
-        let profile = self
-            .profile
-            .resolve_phrase_profile(&instance, input)
-            .await?;
-        ensure_phrase(&instance, &profile, ON_DEVICE).await?;
-        let mut profiles = instance.profiles().await?;
-        profiles.sort_by_key(ProfileRecord::key);
-        let sharing: Vec<String> = profiles
-            .iter()
-            .filter(|other| other.mnemonic_index == profile.mnemonic_index)
-            .map(ProfileRecord::display_name)
-            .collect();
-
-        eprintln!(
-            "Anyone who sees this phrase can take the funds of: {}.",
-            sharing.join(", ")
-        );
-        if !input.confirm(&format!(
-            "Show the recovery phrase of {}? [y/N] ",
-            profile.display_name()
-        ))? {
-            eprintln!("Not shown.");
-            return Ok(());
-        }
-
-        let phrase = instance.recovery_phrase(&profile).await?;
-        println!();
-        println!("{}", phrase.as_str());
-        println!();
-        println!("Store it offline, then clear your terminal scrollback.");
-        Ok(())
     }
 }
 
@@ -623,16 +182,25 @@ impl ProfileArg {
     }
 }
 
-/// Scans `profile`'s addresses, read from `device` when given, or `None` if the scan fails.
-///
-/// On failure, warns on stderr that only address 0 gets an address vault.
-async fn scan(
+/// Adds an address vault to `profile`, which is on a recovery phrase, for each address in `scan`,
+/// or for address 0 when there are none. Returns the ones added.
+async fn add_phrase_vaults(
     instance: &Instance,
     profile: &ProfileRecord,
-    device: Option<&dyn SeedDevice>,
-) -> Option<EoaScan> {
+    scan: Option<&EoaScan>,
+) -> Result<Vec<(u32, Address)>, anyhow::Error> {
+    let first = instance.standard_address(profile, 0).await?;
+    Ok(instance
+        .add_scanned_address_vaults(profile, scan, first)
+        .await?)
+}
+
+/// Scans `profile`'s addresses, or `None` if the scan fails.
+///
+/// On failure, warns on stderr that only address 0 gets an address vault.
+async fn scan(instance: &Instance, profile: &ProfileRecord) -> Option<EoaScan> {
     let scan = match instance.rpc().await.map_err(anyhow::Error::from) {
-        Ok(endpoint) => scan_on(instance, profile, device, endpoint.as_ref()).await,
+        Ok(endpoint) => scan_on(instance, profile, None, endpoint.as_ref()).await,
         Err(error) => Err(error),
     };
     scan.map_err(|error| {
@@ -670,56 +238,6 @@ async fn scan_on(
     }
 }
 
-/// Points the re-import of a stored seed at the `edw` command that reaches it at `profile_index`.
-fn stored_seed_hint(
-    error: anyhow::Error,
-    profiles: &[ProfileRecord],
-    profile_index: u32,
-) -> anyhow::Error {
-    let Some(InstanceError::Mnemonic(stored)) = error.downcast_ref::<InstanceError>() else {
-        return error;
-    };
-    let (MnemonicError::DuplicatePhrase { index }
-    | MnemonicError::DuplicateSigner { index }
-    | MnemonicError::DuplicateSeed { index }) = stored
-    else {
-        return error;
-    };
-    let mut holding: Vec<&ProfileRecord> = profiles
-        .iter()
-        .filter(|profile| profile.mnemonic_index == *index)
-        .collect();
-    holding.sort_by_key(|profile| (profile.profile_index != profile_index, profile.key()));
-    let Some(profile) = holding.first() else {
-        return error;
-    };
-    let selector = shell_selector(profile, profiles);
-    if profile.profile_index == profile_index {
-        anyhow::anyhow!(
-            "{}; it is profile `{}`, so to scan it again, run `edw profile rescan -p {selector}`",
-            failure::describe(&error),
-            profile.display_name()
-        )
-    } else if matches!(stored, MnemonicError::DuplicatePhrase { .. }) {
-        anyhow::anyhow!(
-            "{}; to add profile index {profile_index} on it, run `edw profile new --phrase-of {selector} --index {profile_index}`",
-            failure::describe(&error),
-        )
-    } else {
-        error
-    }
-}
-
-fn shell_selector(profile: &ProfileRecord, profiles: &[ProfileRecord]) -> String {
-    Some(selector_of(profile, profiles))
-        .filter(|selector| {
-            selector
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
-        })
-        .unwrap_or_else(|| key_of(profile))
-}
-
 /// `explicit` when given, else a name typed at an interactive terminal. Validation is the
 /// instance's.
 fn prompt_profile_name(
@@ -742,44 +260,6 @@ async fn phrase_profiles(instance: &Instance) -> Result<Vec<ProfileRecord>, anyh
         }
     }
     Ok(profiles)
-}
-
-/// `None` for a new recovery phrase, else the stored phrase to create the profile on.
-///
-/// With no stored phrase there is nothing to pick, so it is a new one.
-fn choose_phrase(profiles: &[ProfileRecord], input: Input) -> Result<Option<u32>, anyhow::Error> {
-    let mut phrases: Vec<(&ProfileRecord, Vec<String>)> = Vec::new();
-    let mut sorted: Vec<&ProfileRecord> = profiles.iter().collect();
-    sorted.sort_by_key(|profile| profile.key());
-    for profile in sorted {
-        match phrases.last_mut() {
-            Some((first, names)) if first.mnemonic_index == profile.mnemonic_index => {
-                names.push(profile.display_name());
-            }
-            _ => phrases.push((profile, vec![profile.display_name()])),
-        }
-    }
-    if phrases.is_empty() {
-        input.imply("--new-phrase", None);
-        return Ok(None);
-    }
-
-    let choices: Vec<Choice> =
-        std::iter::once(Choice::flag("a new recovery phrase", "--new-phrase"))
-            .chain(phrases.iter().map(|(first, names)| {
-                Choice::new(
-                    format!("the recovery phrase of {}", names.join(", ")),
-                    "--phrase-of",
-                    selector_of(first, profiles),
-                )
-            }))
-            .collect();
-    let choice = input
-        .choose("Create the profile on:", &choices)?
-        .ok_or_else(|| failure::usage("pass --new-phrase or --phrase-of <profile>"))?;
-    Ok(choice
-        .checked_sub(1)
-        .map(|index| phrases[index].0.mnemonic_index))
 }
 
 fn selector_of(profile: &ProfileRecord, profiles: &[ProfileRecord]) -> String {
@@ -815,62 +295,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stored_seed_points_at_rescan_on_its_profile() {
-        let profiles = [
-            ProfileRecord::new(0, 0, Some("phrase".to_string())),
-            ProfileRecord::new(1, 0, Some("my device".to_string())),
-            ProfileRecord::new(1, 2, Some("device".to_string())),
-        ];
-        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
-
-        let error = stored_seed_hint(stored.into(), &profiles, 2);
-
-        assert!(
-            error
-                .to_string()
-                .ends_with("run `edw profile rescan -p device`")
-        );
-    }
-
-    #[test]
-    fn a_stored_phrase_without_the_index_points_at_new_profile() {
-        let profiles = [ProfileRecord::new(0, 0, Some("phrase".to_string()))];
-        let stored = InstanceError::Mnemonic(MnemonicError::DuplicatePhrase { index: 0 });
-
-        let error = stored_seed_hint(stored.into(), &profiles, 3);
-
-        assert!(
-            error
-                .to_string()
-                .ends_with("run `edw profile new --phrase-of phrase --index 3`")
-        );
-    }
-
-    #[test]
-    fn a_stored_signer_without_the_index_gets_no_command() {
-        let profiles = [ProfileRecord::new(1, 0, Some("device".to_string()))];
-        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
-
-        let error = stored_seed_hint(stored.into(), &profiles, 3);
-
-        assert_eq!(error.to_string(), "this signer is already stored");
-    }
-
-    #[test]
-    fn a_profile_name_unsafe_in_a_shell_is_given_by_key() {
-        let profiles = [ProfileRecord::new(1, 0, Some("my device".to_string()))];
-        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
-
-        let error = stored_seed_hint(stored.into(), &profiles, 0);
-
-        assert!(
-            error
-                .to_string()
-                .ends_with("run `edw profile rescan -p 1/0`")
-        );
-    }
-
-    #[test]
     fn a_name_shaped_like_another_profiles_key_is_replayed_as_its_own_key() {
         let profiles = [
             ProfileRecord::new(1, 0, Some("alice".into())),
@@ -900,19 +324,5 @@ mod tests {
                 .chain(&["-p", "alice"]);
             assert!(crate::Cli::try_parse_from(args).is_ok(), "{command:?}");
         }
-    }
-
-    #[test]
-    fn a_recorded_profile_starting_with_a_hyphen_parses_back() {
-        use clap::Parser;
-        let args = ["edw", "profile", "rescan"]
-            .map(String::from)
-            .into_iter()
-            .chain(crate::input::flag_words("--profile", "-p".to_string()));
-        let cli = crate::Cli::try_parse_from(args).expect("valid profile arguments");
-        let crate::Command::Profile(Command::Rescan(args)) = cli.command else {
-            panic!("rescan command")
-        };
-        assert_eq!(args.profile.selector.as_deref(), Some("-p"));
     }
 }
