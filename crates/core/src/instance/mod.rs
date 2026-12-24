@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 pub use address::FreshAddress;
 pub use data_dir::DataDir;
+use edw_executor_simple::SimpleExecutorError;
 use edw_network::{Network, NetworkEndpointError};
 use edw_primitives::NetworkId;
 use edw_store::{BackendError, Store, StoreError};
@@ -15,6 +16,7 @@ use crate::{
 
 mod address;
 mod data_dir;
+mod executors;
 mod keys;
 mod networks;
 mod profiles;
@@ -74,6 +76,8 @@ pub enum InstanceError {
     },
     #[error(transparent)]
     Endpoint(#[from] NetworkEndpointError),
+    #[error(transparent)]
+    Executor(#[from] SimpleExecutorError),
     #[error(transparent)]
     Mnemonic(#[from] MnemonicError),
     #[error(transparent)]

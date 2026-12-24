@@ -6,7 +6,7 @@ use alloy_primitives::{Address, B256, Bytes, U256};
 use edw_primitives::{AssetId, Call};
 
 /// How often [`Executor::await_call`] re-checks for a receipt.
-const RECEIPT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const RECEIPT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Ethereum call executor.
 #[async_trait::async_trait]
