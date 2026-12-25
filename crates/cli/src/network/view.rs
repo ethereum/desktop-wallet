@@ -1,6 +1,7 @@
 use std::fmt;
 
 use clap::Args;
+use edw_core::asset::Asset;
 use edw_network::RpcConfigKind;
 use serde::Serialize;
 
@@ -106,7 +107,7 @@ impl NetworkViewArgs {
         NetworkViewReport {
             network: network.id.to_string(),
             network_id: network.id.0,
-            native_asset: network.native_asset.clone(),
+            native_asset: Asset::native(network.id).metadata().symbol.to_string(),
             endpoints,
         }
         .emit(global.mode())

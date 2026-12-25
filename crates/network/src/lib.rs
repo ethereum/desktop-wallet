@@ -21,26 +21,15 @@ pub mod test_support;
 
 pub const DEFAULT_EVENT_BLOCK_RANGE: NonZeroU64 = NonZeroU64::new(500).expect("non-zero");
 
-/// Native asset of a network without a preset.
-const DEFAULT_NATIVE_ASSET: &str = "eth";
-
 /// A chain the wallet operates on. Each network is a separate wallet instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Network {
     pub id: NetworkId,
-    pub native_asset: String,
 }
 
 impl Network {
-    /// The preset's network, or one with a generic native asset for any other id.
     #[must_use]
-    pub fn new(id: NetworkId) -> Self {
-        NetworkPreset::from_network_id(id).map_or_else(
-            || Self {
-                id,
-                native_asset: DEFAULT_NATIVE_ASSET.to_string(),
-            },
-            NetworkPreset::network,
-        )
+    pub const fn new(id: NetworkId) -> Self {
+        Self { id }
     }
 }
