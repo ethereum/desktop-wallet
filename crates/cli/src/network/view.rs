@@ -1,14 +1,20 @@
 use std::fmt;
 
 use clap::Args;
-use edw_network::RpcConfigKind;
+use edw_core::instance::InstanceError;
+use edw_network::{NetworkEndpoint, NetworkEndpointError, RpcConfigKind};
+use edw_primitives::NetworkId;
 use serde::Serialize;
 
 use super::rpc::interval_label;
 use crate::{GlobalArgs, report::Report};
 
 #[derive(Args, Debug)]
-pub struct NetworkViewArgs {}
+pub struct NetworkViewArgs {
+    /// Query the active RPC for its chain ID and latest block height.
+    #[arg(long)]
+    status: bool,
+}
 
 #[derive(Serialize)]
 struct EndpointLine {
@@ -26,6 +32,27 @@ struct NetworkViewReport {
     network_id: u64,
     native_asset: String,
     endpoints: Vec<EndpointLine>,
+}
+
+#[derive(Serialize)]
+struct NetworkStatusReport {
+    #[serde(flatten)]
+    view: NetworkViewReport,
+    chain_id: u64,
+    latest_block: u64,
+}
+
+impl Report for NetworkStatusReport {
+    const KIND: &'static str = "edw/network-status";
+    const VERSION: u32 = 1;
+}
+
+impl fmt::Display for NetworkStatusReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{}", self.view)?;
+        writeln!(f, "RPC chain id {}", self.chain_id)?;
+        write!(f, "latest block {}", self.latest_block)
+    }
 }
 
 impl Report for NetworkViewReport {
@@ -67,8 +94,18 @@ impl NetworkViewArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
         let network = instance.network();
+        let active = instance.active_rpc().await?;
+        let latest_block = if self.status {
+            let endpoint = active
+                .as_ref()
+                .ok_or(InstanceError::NoRpcConfigs)?
+                .connect()?;
+            Some(checked_block_height(endpoint.as_ref(), network.id).await?)
+        } else {
+            None
+        };
         let mut endpoints = Vec::new();
-        if let Some(config) = instance.active_rpc().await? {
+        if let Some(config) = active {
             let url = match config.kind {
                 RpcConfigKind::Http { url } => url,
             };
@@ -103,14 +140,30 @@ impl NetworkViewArgs {
                 });
             }
         }
-        NetworkViewReport {
+        let view = NetworkViewReport {
             network: network.id.to_string(),
             network_id: network.id.0,
             native_asset: network.native_asset.clone(),
             endpoints,
+        };
+        match latest_block {
+            Some(latest_block) => NetworkStatusReport {
+                view,
+                chain_id: network.id.0,
+                latest_block,
+            }
+            .emit(global.mode()),
+            None => view.emit(global.mode()),
         }
-        .emit(global.mode())
     }
+}
+
+async fn checked_block_height(
+    endpoint: &dyn NetworkEndpoint,
+    network_id: NetworkId,
+) -> Result<u64, NetworkEndpointError> {
+    endpoint.verify_network_id(network_id).await?;
+    endpoint.block_height().await
 }
 
 fn endpoint_line(endpoint: &EndpointLine) -> String {
@@ -132,5 +185,105 @@ fn endpoint_line(endpoint: &EndpointLine) -> String {
             None => format!("bundler {state}"),
         },
         other => format!("{other} {state}"),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use alloy_primitives::U64;
+    use alloy_provider::{Provider, ProviderBuilder, mock::Asserter};
+    use clap::Parser;
+    use edw_network::SimpleNetworkEndpoint;
+
+    use super::*;
+    use crate::report::Mode;
+
+    fn mock_endpoint(asserter: Asserter) -> SimpleNetworkEndpoint {
+        SimpleNetworkEndpoint::new(
+            ProviderBuilder::new()
+                .connect_mocked_client(asserter)
+                .erased(),
+        )
+    }
+
+    #[test]
+    fn status_is_an_opt_in_view_flag() {
+        for (args, expected) in [
+            (vec!["edw", "network", "view"], false),
+            (vec!["edw", "network", "view", "--status"], true),
+        ] {
+            let cli = crate::Cli::try_parse_from(args).unwrap();
+            assert!(matches!(
+                cli.command,
+                crate::Command::Network(crate::network::Command::View(NetworkViewArgs { status }))
+                    if status == expected
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn checks_the_chain_then_reads_the_height() {
+        let asserter = Asserter::new();
+        asserter.push_success(&U64::from(31_337));
+        asserter.push_success(&U64::from(0));
+        assert_eq!(
+            checked_block_height(&mock_endpoint(asserter), NetworkId(31_337))
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_the_wrong_chain_before_reading_the_height() {
+        let asserter = Asserter::new();
+        asserter.push_success(&U64::from(1));
+        assert!(matches!(
+            checked_block_height(&mock_endpoint(asserter), NetworkId(31_337)).await,
+            Err(NetworkEndpointError::NetworkMismatch {
+                expected: 31_337,
+                found: 1
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn reports_a_failed_height_request_as_an_error() {
+        let asserter = Asserter::new();
+        asserter.push_success(&U64::from(31_337));
+        asserter.push_failure_msg("height unavailable");
+        let error = checked_block_height(&mock_endpoint(asserter), NetworkId(31_337))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("height unavailable"));
+    }
+
+    #[test]
+    fn keeps_the_offline_json_and_gives_status_its_own_kind() {
+        let view = NetworkViewReport {
+            network: "local".to_string(),
+            network_id: 31_337,
+            native_asset: "eth".to_string(),
+            endpoints: Vec::new(),
+        };
+        assert_eq!(
+            view.format(Mode::Json).unwrap(),
+            r#"{"kind":"edw/network-view","version":3,"network":"local","network_id":31337,"native_asset":"eth","endpoints":[]}"#,
+        );
+        let report = NetworkStatusReport {
+            view,
+            chain_id: 31_337,
+            latest_block: 0,
+        };
+        assert_eq!(
+            report.format(Mode::Json).unwrap(),
+            r#"{"kind":"edw/network-status","version":1,"network":"local","network_id":31337,"native_asset":"eth","endpoints":[],"chain_id":31337,"latest_block":0}"#,
+        );
+        assert!(
+            report
+                .to_string()
+                .ends_with("RPC chain id 31337\nlatest block 0")
+        );
     }
 }

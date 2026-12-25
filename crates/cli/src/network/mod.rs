@@ -16,9 +16,6 @@ pub enum Command {
     /// Bundler URLs, tried in order. Each later URL is a fallback.
     #[command(subcommand)]
     Bundler(bundler::Command),
-    /// View network status, latest reported block-height, etc
-    #[command(hide = true)]
-    Status,
 }
 
 impl Command {
@@ -27,7 +24,6 @@ impl Command {
             Command::View(args) => args.run(global).await,
             Command::Rpc(command) => command.run(global).await,
             Command::Bundler(command) => command.run(global).await,
-            Command::Status => anyhow::bail!("network status is not implemented"),
         }
     }
 }
