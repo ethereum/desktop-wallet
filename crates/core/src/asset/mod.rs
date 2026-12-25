@@ -1,53 +1,12 @@
+use std::fmt;
+
 use alloy_primitives::{
     Address, U256, address,
     utils::{UnitsError, format_units},
 };
-use alloy_sol_types::sol;
 use edw_network::NetworkEndpointError;
 use edw_primitives::{AssetId, AssetMetadata, NetworkId};
-
-sol!(
-    contract Erc20 {
-        function transfer(address to, uint256 amount) external returns (bool);
-        function decimals() external view returns (uint8);
-        function symbol() external view returns (string);
-    }
-);
-
-pub struct Asset {
-    id: AssetId,
-    metadata: AssetMetadata,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum AssetError {
-    #[error("{0} is unregistered")]
-    Unregistered(AssetId),
-    #[error("{id} is not on this wallet's network, {network}")]
-    WrongNetwork { id: AssetId, network: NetworkId },
-    #[error("amount invalid: {0}")]
-    ParseAmount(#[from] ParseAmountError),
-    #[error("amount cannot be formatted: {0}")]
-    FormatAmount(#[from] UnitsError),
-    #[error("network error: {0}")]
-    Network(#[from] NetworkEndpointError),
-    #[error("{0} returned no valid decimals(); it may not be an ERC-20")]
-    NoDecimals(Address),
-    #[error("{0} is not a tracked asset")]
-    NotTracked(Address),
-    #[error("{0} would refuse this transfer: a simulated transfer() returned false")]
-    TransferRefused(Address),
-}
-
-#[derive(Debug, thiserror::Error, PartialEq)]
-pub enum ParseAmountError {
-    #[error("invalid amount: {0}")]
-    Invalid(String),
-    #[error("too many decimals")]
-    TooManyDecimals,
-    #[error("overflow")]
-    Overflow,
-}
+use serde::Serialize;
 
 const ETH_METADATA: AssetMetadata = AssetMetadata::new_const("Ether", "ETH", 18);
 const USDC_METADATA: AssetMetadata = AssetMetadata::new_const("USD Coin", "USDC", 6);
@@ -104,11 +63,49 @@ static SEPOLIA_ASSETS: &[Asset] = &[
     ),
 ];
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Asset {
+    id: AssetId,
+    metadata: AssetMetadata,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum ParseAmountError {
+    #[error("invalid amount: {0}")]
+    Invalid(String),
+    #[error("too many decimals")]
+    TooManyDecimals,
+    #[error("overflow")]
+    Overflow,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AssetError {
+    #[error("{0} is unregistered")]
+    Unregistered(AssetId),
+    #[error("{id} is not on this wallet's network, {network}")]
+    WrongNetwork { id: AssetId, network: NetworkId },
+    #[error("amount invalid: {0}")]
+    ParseAmount(#[from] ParseAmountError),
+    #[error("amount cannot be formatted: {0}")]
+    FormatAmount(#[from] UnitsError),
+    #[error("network error: {0}")]
+    Network(#[from] NetworkEndpointError),
+    #[error("{0} returned no valid decimals(); it may not be an ERC-20")]
+    NoDecimals(Address),
+    #[error("{0} is not a tracked asset")]
+    NotTracked(AssetId),
+    #[error("the native asset is always tracked")]
+    NativeAlwaysTracked,
+}
+
 impl Asset {
+    #[must_use]
     pub const fn new(id: AssetId, metadata: AssetMetadata) -> Self {
         Asset { id, metadata }
     }
 
+    #[must_use]
     pub const fn native_const(chain_id: u64, metadata: AssetMetadata) -> Self {
         Asset {
             id: AssetId::native(chain_id),
@@ -116,6 +113,7 @@ impl Asset {
         }
     }
 
+    #[must_use]
     pub const fn erc20_const(chain_id: u64, address: Address, metadata: AssetMetadata) -> Self {
         Asset {
             id: AssetId::erc20(chain_id, address),
@@ -123,18 +121,22 @@ impl Asset {
         }
     }
 
-    pub const fn default_assets(network: NetworkId) -> &'static [Asset] {
-        match network.0 {
-            1 => MAINNET_ASSETS,
-            11_155_111 => SEPOLIA_ASSETS,
-            _ => &[],
+    /// The assets a new profile on `network` tracks. Always includes the native asset.
+    #[must_use]
+    pub fn default_assets(network: NetworkId) -> Vec<Asset> {
+        match network {
+            NetworkId::MAINNET => MAINNET_ASSETS.to_vec(),
+            NetworkId::SEPOLIA => SEPOLIA_ASSETS.to_vec(),
+            NetworkId(chain_id) => vec![Asset::native_const(chain_id, ETH_METADATA)],
         }
     }
 
+    #[must_use]
     pub const fn id(&self) -> AssetId {
         self.id
     }
 
+    #[must_use]
     pub const fn metadata(&self) -> &AssetMetadata {
         &self.metadata
     }
@@ -148,6 +150,22 @@ impl Asset {
     pub fn format_amount(&self, amount: U256) -> Result<String, AssetError> {
         Ok(format_amount(amount, self.metadata.decimals)?)
     }
+}
+
+impl fmt::Display for Asset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.metadata.symbol)?;
+        if let Some(address) = self.id.address() {
+            write!(f, " {address}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Formats `amount` wei as a decimal ETH string, such as `1.5`.
+#[must_use]
+pub fn format_eth(amount: U256) -> String {
+    format_amount(amount, ETH_METADATA.decimals).unwrap_or_else(|_| amount.to_string())
 }
 
 fn parse_amount(amount: &str, decimals: usize) -> Result<U256, ParseAmountError> {
@@ -169,7 +187,7 @@ fn parse_amount(amount: &str, decimals: usize) -> Result<U256, ParseAmountError>
         return Err(ParseAmountError::TooManyDecimals);
     }
 
-    let padding = std::iter::repeat(b'0').take(decimals - frac.len());
+    let padding = std::iter::repeat_n(b'0', decimals - frac.len());
 
     whole
         .bytes()

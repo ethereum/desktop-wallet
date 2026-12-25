@@ -60,6 +60,7 @@ impl Instance {
 
         tx.set(&keys::KEYRING, &keyring)?;
         tx.set(&keys::PROFILES, &profiles)?;
+        self.seed_assets(&mut tx, &profile).await?;
         tx.commit().await?;
         Ok((mnemonic, profile))
     }
@@ -83,6 +84,7 @@ impl Instance {
 
         tx.set(&keys::KEYRING, &keyring)?;
         tx.set(&keys::PROFILES, &profiles)?;
+        self.seed_assets(&mut tx, &profile).await?;
         tx.commit().await?;
         Ok((signer, profile))
     }
@@ -113,6 +115,7 @@ impl Instance {
         let mut profiles: ProfileIndex = tx.get(&keys::PROFILES).await?.unwrap_or_default();
         let profile = profiles.create(mnemonic_index, profile_index, name)?;
         tx.set(&keys::PROFILES, &profiles)?;
+        self.seed_assets(&mut tx, &profile).await?;
         tx.commit().await?;
         Ok(profile)
     }

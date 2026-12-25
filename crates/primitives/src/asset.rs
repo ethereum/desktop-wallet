@@ -20,16 +20,28 @@ pub struct AssetMetadata {
 }
 
 impl AssetId {
+    #[must_use]
     pub const fn native(chain_id: u64) -> Self {
         AssetId::Native { chain_id }
     }
 
+    #[must_use]
     pub const fn erc20(chain_id: u64, address: Address) -> Self {
         AssetId::Erc20 { chain_id, address }
+    }
+
+    /// The token contract or `None` for a native asset.
+    #[must_use]
+    pub const fn address(&self) -> Option<Address> {
+        match self {
+            AssetId::Native { .. } => None,
+            AssetId::Erc20 { address, .. } => Some(*address),
+        }
     }
 }
 
 impl AssetMetadata {
+    #[must_use]
     pub const fn new_const(name: &'static str, symbol: &'static str, decimals: u8) -> Self {
         AssetMetadata {
             name: Cow::Borrowed(name),
@@ -54,9 +66,9 @@ impl AssetMetadata {
 impl std::fmt::Debug for AssetId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AssetId::Native { chain_id } => write!(f, "eip155:{}/slip44:60", chain_id),
+            AssetId::Native { chain_id } => write!(f, "eip155:{chain_id}/slip44:60"),
             AssetId::Erc20 { chain_id, address } => {
-                write!(f, "eip155:{}/erc20:{}", chain_id, address)
+                write!(f, "eip155:{chain_id}/erc20:{address}")
             }
         }
     }
@@ -65,9 +77,9 @@ impl std::fmt::Debug for AssetId {
 impl std::fmt::Display for AssetId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AssetId::Native { chain_id } => write!(f, "eip155:{}/slip44:60", chain_id),
+            AssetId::Native { chain_id } => write!(f, "eip155:{chain_id}/slip44:60"),
             AssetId::Erc20 { chain_id, address } => {
-                write!(f, "eip155:{}/erc20:{}", chain_id, address)
+                write!(f, "eip155:{chain_id}/erc20:{address}")
             }
         }
     }
