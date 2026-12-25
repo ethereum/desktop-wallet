@@ -61,15 +61,14 @@ impl Instance {
         profile: &ProfileRecord,
     ) -> Result<Vec<AddressVaultRecord>, InstanceError> {
         let endpoint = self.rpc().await?;
-        let scan = self
+        let scanned = self
             .mnemonic(profile)
             .await?
             .scan_standard_eoas(profile.profile_index, endpoint.as_ref())
             .await?;
 
         let stored = self.address_vault_records(profile).await?;
-        Ok(scan
-            .addresses
+        Ok(scanned
             .into_iter()
             .map(|inner| AddressVaultRecord { inner })
             .filter(|vault| !has_index(&stored, vault.inner.index()))
