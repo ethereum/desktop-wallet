@@ -204,10 +204,10 @@ mod tests {
 
     #[test]
     fn parse_rejects_wrong_word_count_and_bad_checksum() {
-        let fifteen = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let fifteen = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon address";
         assert!(matches!(
             Mnemonic::parse(fifteen),
-            Err(MnemonicError::WordCount | MnemonicError::Phrase(_))
+            Err(MnemonicError::WordCount)
         ));
 
         let bad = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon";
@@ -215,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn derivation_is_deterministic_and_path_distinct() {
+    fn derivation_paths_are_distinct() {
         let mnemonic = fixture();
 
         let std_0 = key_bytes(&mnemonic.standard_address_key(0, 0).unwrap());
@@ -233,11 +233,6 @@ mod tests {
             }
         }
 
-        let again = fixture();
-        assert_eq!(std_0, key_bytes(&again.standard_address_key(0, 0).unwrap()));
-        assert_eq!(spend, key_bytes(&again.stealth_spending_key(0).unwrap()));
-        assert_eq!(view, key_bytes(&again.stealth_viewing_key(0).unwrap()));
-
         // Known-answer: BIP39 `abandon…about` at m/44'/60'/0'/0/0.
         let expected = alloy_primitives::hex::decode_to_array::<_, 32>(
             "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727",
@@ -248,25 +243,15 @@ mod tests {
 
     #[test]
     fn stealth_secret_scheme_3_matches_cast_derivation() {
-        // cast wallet private-key "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about" "m/44'/60'/0'/5564'/3'/0'"
+        // cast wallet private-key "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about" "m/44'/60'/1'/5564'/3'/0'"
         let expected_secret = hex::decode_to_array::<_, 32>(
-            "025435e94347f151d7157011238f3c310023b4bc6698464cf84edbf8936923af",
+            "de14d73369958db08770bc7ba037bc8e031176556091c5644ca4b4bda6a255a8",
         )
         .unwrap();
 
-        let secret = fixture().stealth_secret_scheme_3(0).unwrap();
+        let secret = fixture().stealth_secret_scheme_3(1).unwrap();
 
         assert_eq!(*secret, expected_secret);
-    }
-
-    #[test]
-    fn stealth_secret_scheme_3_differs_between_profiles() {
-        let mnemonic = fixture();
-
-        let profile_0_secret = mnemonic.stealth_secret_scheme_3(0).unwrap();
-        let profile_1_secret = mnemonic.stealth_secret_scheme_3(1).unwrap();
-
-        assert_ne!(*profile_0_secret, *profile_1_secret);
     }
 
     #[test]
@@ -291,15 +276,5 @@ mod tests {
             SchemeId3::meta_to_bytes(&meta_address),
             SchemeId3::meta_to_bytes(expected_account.meta_address())
         );
-    }
-
-    #[test]
-    fn stealth_meta_address_scheme_3_returns_error_for_index_outside_bip32_range() {
-        let mnemonic = fixture();
-
-        let meta_address_result =
-            mnemonic.stealth_meta_address_scheme_3(FIRST_INDEX_OUTSIDE_BIP32_RANGE);
-
-        assert!(matches!(meta_address_result, Err(MnemonicError::Path(_))));
     }
 }

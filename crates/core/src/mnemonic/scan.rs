@@ -6,14 +6,14 @@ use edw_network::NetworkEndpoint;
 use super::{Mnemonic, MnemonicError};
 use crate::derived_address::DerivedAddress;
 
-const BATCH_SIZE: u32 = 10;
-
 /// How many standard addresses a search covers before it gives up.
 pub const MAX_INDEX: u32 = 1000;
 
+/// How many unused addresses in a row end a scan.
+const GAP_LIMIT: usize = 20;
+
 impl Mnemonic {
-    /// Derives standard EOAs for `profile_index` and checks them on `endpoint` in batches of
-    /// 10, until a fully unused batch or [`MAX_INDEX`].
+    /// Derives standard EOAs for `profile_index` until [`GAP_LIMIT`] in a row are unused.
     ///
     /// Returns the addresses from index 0 through the last used index, inclusive.
     pub async fn scan_standard_eoas(
@@ -43,43 +43,26 @@ where
 {
     let mut scanned = Vec::new();
     let mut len_through_last_used = 0;
-    let mut start = 0;
 
-    loop {
-        if start >= MAX_INDEX {
-            return Err(MnemonicError::ScanLimit(MAX_INDEX).into());
+    for address_index in 0..MAX_INDEX {
+        let address = address_at(address_index).await?;
+        scanned.push(address);
+        if is_used(address.address()).await? {
+            len_through_last_used = scanned.len();
         }
-
-        let mut batch_used = false;
-        for address_index in start..start.saturating_add(BATCH_SIZE) {
-            let address = address_at(address_index).await?;
-            scanned.push(address);
-            if is_used(address.address()).await? {
-                len_through_last_used = scanned.len();
-                batch_used = true;
-            }
+        if scanned.len() - len_through_last_used >= GAP_LIMIT {
+            scanned.truncate(len_through_last_used);
+            return Ok(scanned);
         }
-
-        if !batch_used {
-            break;
-        }
-        start = start.saturating_add(BATCH_SIZE);
     }
 
-    scanned.truncate(len_through_last_used);
-    Ok(scanned)
+    Err(MnemonicError::ScanLimit(MAX_INDEX).into())
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::{
-        collections::HashSet,
-        sync::{
-            Arc,
-            atomic::{AtomicU32, Ordering},
-        },
-    };
+    use std::future::ready;
 
     use alloy_primitives::{Bytes, U64, U256, address};
     use alloy_transport::mock::Asserter;
@@ -93,57 +76,45 @@ mod tests {
         Mnemonic::parse(FIXTURE).unwrap()
     }
 
-    async fn scan_used(used: &[u32]) -> (Vec<DerivedAddress>, u32) {
-        let mnemonic = fixture();
-        let used: HashSet<Address> = used
-            .iter()
-            .map(|index| mnemonic.standard_address(*index, 0).unwrap().address())
-            .collect();
-        let used = Arc::new(used);
-        let inspected = Arc::new(AtomicU32::new(0));
-        let addresses = scan_with::<MnemonicError, _, _, _, _>(
-            |address_index| {
-                let address = mnemonic.standard_address(address_index, 0);
-                async move { address }
+    /// Scans fake addresses with those at `used` in use.
+    async fn scan_used(used: &[u8]) -> Vec<DerivedAddress> {
+        scan_with::<MnemonicError, _, _, _, _>(
+            |index| {
+                let address = Address::with_last_byte(index as u8);
+                ready(Ok(DerivedAddress::new(address, index)))
             },
-            {
-                let used = Arc::clone(&used);
-                let inspected = Arc::clone(&inspected);
-                move |address| {
-                    let used = Arc::clone(&used);
-                    let inspected = Arc::clone(&inspected);
-                    async move {
-                        inspected.fetch_add(1, Ordering::SeqCst);
-                        Ok(used.contains(&address))
-                    }
-                }
-            },
+            |address| ready(Ok(used.contains(&address[19]))),
         )
         .await
-        .unwrap();
-        (addresses, inspected.load(Ordering::SeqCst))
+        .unwrap()
     }
 
     #[tokio::test]
-    async fn unused_first_batch_yields_empty_addresses() {
-        let (addresses, inspected) = scan_used(&[]).await;
-        assert_eq!(inspected, 10);
-        assert!(addresses.is_empty());
+    async fn unused_profile_yields_no_addresses() {
+        assert!(scan_used(&[]).await.is_empty());
     }
 
     #[tokio::test]
-    async fn used_at_zero_and_fifteen_scans_three_batches() {
-        let (addresses, inspected) = scan_used(&[0, 15]).await;
-        assert_eq!(inspected, 30);
-        assert_eq!(addresses.len(), 16);
-        assert_eq!(addresses[0].index(), 0);
-        assert_eq!(addresses[15].index(), 15);
+    async fn gap_counts_from_the_last_used_address() {
+        assert_eq!(scan_used(&[5, 25]).await.len(), 26);
+        assert_eq!(scan_used(&[5, 26]).await.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn scan_without_a_gap_errors() {
+        let result = scan_with::<MnemonicError, _, _, _, _>(
+            |index| ready(Ok(DerivedAddress::new(Address::ZERO, index))),
+            |_| ready(Ok(true)),
+        )
+        .await;
+
+        assert!(matches!(result, Err(MnemonicError::ScanLimit(MAX_INDEX))));
     }
 
     #[tokio::test]
     async fn a_phrase_scan_reads_the_standard_addresses() {
         let mock = Asserter::new();
-        for index in 0..20 {
+        for index in 0..22 {
             if index == 1 {
                 mock.push_success(&U64::from(1));
             } else {
