@@ -1,7 +1,7 @@
 use std::fmt;
 
 use clap::Args;
-use edw_core::vault::DerivedAddress;
+use edw_core::derived_address::DerivedAddress;
 use serde::Serialize;
 
 use crate::{

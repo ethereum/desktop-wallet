@@ -1,12 +1,13 @@
 use std::{fmt, str::FromStr};
 
-use alloy_primitives::Address;
 use alloy_signer::k256::ecdsa::SigningKey;
 use alloy_signer_local::PrivateKeySigner;
 use bip32::{DerivationPath, XPrv};
 use kohaku_stealth::scheme3::{Account, MetaAddress, StealthSchemeError};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+use crate::derived_address::DerivedAddress;
 
 pub mod scan;
 
@@ -81,14 +82,11 @@ impl Mnemonic {
     }
 
     /// Standard public-address key at `m/44'/60'/<profileIndex>'/0/<address_index>`.
-    ///
-    /// `profile_index` defaults to `0` when omitted (`None`).
     pub fn standard_address_key(
         &self,
         address_index: u32,
-        profile_index: impl Into<Option<u32>>,
+        profile_index: u32,
     ) -> Result<SigningKey, MnemonicError> {
-        let profile_index = profile_index.into().unwrap_or(0);
         self.derive(&format!(
             "m/44'/{coin}'/{profile_index}'/0/{address_index}",
             coin = 60
@@ -96,43 +94,27 @@ impl Mnemonic {
     }
 
     /// Standard public address at `m/44'/60'/<profileIndex>'/0/<address_index>`.
-    ///
-    /// `profile_index` defaults to `0` when omitted (`None`).
     pub fn standard_address(
         &self,
         address_index: u32,
-        profile_index: impl Into<Option<u32>>,
-    ) -> Result<Address, MnemonicError> {
+        profile_index: u32,
+    ) -> Result<DerivedAddress, MnemonicError> {
         let key = self.standard_address_key(address_index, profile_index)?;
-        Ok(PrivateKeySigner::from_signing_key(key).address())
+        let address = PrivateKeySigner::from_signing_key(key).address();
+        Ok(DerivedAddress::new(address, address_index))
     }
 
     /// Stealth spending key at `m/44'/60'/<profileIndex>'/5564'/1'/0`.
-    ///
-    /// `profile_index` defaults to `0` when omitted (`None`).
-    pub fn stealth_spending_key(
-        &self,
-        profile_index: impl Into<Option<u32>>,
-    ) -> Result<SigningKey, MnemonicError> {
+    pub fn stealth_spending_key(&self, profile_index: u32) -> Result<SigningKey, MnemonicError> {
         self.stealth_key(profile_index, 0)
     }
 
     /// Stealth viewing key at `m/44'/60'/<profileIndex>'/5564'/1'/1`.
-    ///
-    /// `profile_index` defaults to `0` when omitted (`None`).
-    pub fn stealth_viewing_key(
-        &self,
-        profile_index: impl Into<Option<u32>>,
-    ) -> Result<SigningKey, MnemonicError> {
+    pub fn stealth_viewing_key(&self, profile_index: u32) -> Result<SigningKey, MnemonicError> {
         self.stealth_key(profile_index, 1)
     }
 
-    fn stealth_key(
-        &self,
-        profile_index: impl Into<Option<u32>>,
-        role: u32,
-    ) -> Result<SigningKey, MnemonicError> {
-        let profile_index = profile_index.into().unwrap_or(0);
+    fn stealth_key(&self, profile_index: u32, role: u32) -> Result<SigningKey, MnemonicError> {
         self.derive(&format!(
             "m/44'/{coin}'/{profile_index}'/5564'/1'/{role}",
             coin = 60
@@ -140,13 +122,10 @@ impl Mnemonic {
     }
 
     /// Stealth scheme 3 secret at `m/44'/60'/<profileIndex>'/5564'/3'/0'`.
-    ///
-    /// `profile_index` defaults to `0` when omitted (`None`).
     pub fn stealth_secret_scheme_3(
         &self,
-        profile_index: impl Into<Option<u32>>,
+        profile_index: u32,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicError> {
-        let profile_index = profile_index.into().unwrap_or(0);
         let key = self.derive(&format!(
             "m/44'/{coin}'/{profile_index}'/5564'/3'/0'",
             coin = 60
@@ -239,16 +218,13 @@ mod tests {
     fn derivation_is_deterministic_and_path_distinct() {
         let mnemonic = fixture();
 
-        let std_0 = key_bytes(&mnemonic.standard_address_key(0, None).unwrap());
-        let std_0_explicit = key_bytes(&mnemonic.standard_address_key(0, Some(0)).unwrap());
-        assert_eq!(std_0, std_0_explicit);
-
-        let std_1 = key_bytes(&mnemonic.standard_address_key(1, None).unwrap());
-        let profile_1 = key_bytes(&mnemonic.standard_address_key(0, Some(1)).unwrap());
-        let spend = key_bytes(&mnemonic.stealth_spending_key(None).unwrap());
-        let view = key_bytes(&mnemonic.stealth_viewing_key(None).unwrap());
-        let spend_1 = key_bytes(&mnemonic.stealth_spending_key(Some(1)).unwrap());
-        let view_1 = key_bytes(&mnemonic.stealth_viewing_key(Some(1)).unwrap());
+        let std_0 = key_bytes(&mnemonic.standard_address_key(0, 0).unwrap());
+        let std_1 = key_bytes(&mnemonic.standard_address_key(1, 0).unwrap());
+        let profile_1 = key_bytes(&mnemonic.standard_address_key(0, 1).unwrap());
+        let spend = key_bytes(&mnemonic.stealth_spending_key(0).unwrap());
+        let view = key_bytes(&mnemonic.stealth_viewing_key(0).unwrap());
+        let spend_1 = key_bytes(&mnemonic.stealth_spending_key(1).unwrap());
+        let view_1 = key_bytes(&mnemonic.stealth_viewing_key(1).unwrap());
 
         let keys = [std_0, std_1, profile_1, spend, view, spend_1, view_1];
         for (i, a) in keys.iter().enumerate() {
@@ -258,12 +234,9 @@ mod tests {
         }
 
         let again = fixture();
-        assert_eq!(
-            std_0,
-            key_bytes(&again.standard_address_key(0, None).unwrap())
-        );
-        assert_eq!(spend, key_bytes(&again.stealth_spending_key(None).unwrap()));
-        assert_eq!(view, key_bytes(&again.stealth_viewing_key(None).unwrap()));
+        assert_eq!(std_0, key_bytes(&again.standard_address_key(0, 0).unwrap()));
+        assert_eq!(spend, key_bytes(&again.stealth_spending_key(0).unwrap()));
+        assert_eq!(view, key_bytes(&again.stealth_viewing_key(0).unwrap()));
 
         // Known-answer: BIP39 `abandon…about` at m/44'/60'/0'/0/0.
         let expected = alloy_primitives::hex::decode_to_array::<_, 32>(
@@ -284,16 +257,6 @@ mod tests {
         let secret = fixture().stealth_secret_scheme_3(0).unwrap();
 
         assert_eq!(*secret, expected_secret);
-    }
-
-    #[test]
-    fn stealth_secret_scheme_3_defaults_to_profile_0() {
-        let mnemonic = fixture();
-
-        let default_secret = mnemonic.stealth_secret_scheme_3(None).unwrap();
-        let profile_0_secret = mnemonic.stealth_secret_scheme_3(0).unwrap();
-
-        assert_eq!(*default_secret, *profile_0_secret);
     }
 
     #[test]

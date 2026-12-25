@@ -7,10 +7,11 @@ use std::{
 use anyhow::Context;
 use clap::Args;
 use edw_core::{
+    derived_address::DerivedAddress,
     instance::{Instance, InstanceError},
     mnemonic::MnemonicError,
     profile::ProfileRecord,
-    vault::{AddressVaultRecord, DerivedAddress},
+    vault::AddressVaultRecord,
 };
 use serde::Serialize;
 use zeroize::Zeroizing;

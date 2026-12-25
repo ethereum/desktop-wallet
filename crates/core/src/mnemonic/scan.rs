@@ -4,10 +4,12 @@ use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;
 
 use super::{Mnemonic, MnemonicError};
-use crate::vault::DerivedAddress;
+use crate::derived_address::DerivedAddress;
 
 const BATCH_SIZE: u32 = 10;
-const MAX_INDEX: u32 = 1000;
+
+/// How many standard addresses a search covers before it gives up.
+pub const MAX_INDEX: u32 = 1000;
 
 impl Mnemonic {
     /// Derives standard EOAs for `profile_index` and checks them on `endpoint` in batches of
@@ -35,7 +37,7 @@ pub(crate) async fn scan_with<E, A, AFut, U, UFut>(
 where
     E: From<MnemonicError>,
     A: FnMut(u32) -> AFut,
-    AFut: Future<Output = Result<Address, E>>,
+    AFut: Future<Output = Result<DerivedAddress, E>>,
     U: FnMut(Address) -> UFut,
     UFut: Future<Output = Result<bool, E>>,
 {
@@ -51,8 +53,8 @@ where
         let mut batch_used = false;
         for address_index in start..start.saturating_add(BATCH_SIZE) {
             let address = address_at(address_index).await?;
-            scanned.push(DerivedAddress::new(address, address_index));
-            if is_used(address).await? {
+            scanned.push(address);
+            if is_used(address.address()).await? {
                 len_through_last_used = scanned.len();
                 batch_used = true;
             }
@@ -95,13 +97,13 @@ mod tests {
         let mnemonic = fixture();
         let used: HashSet<Address> = used
             .iter()
-            .map(|index| mnemonic.standard_address(*index, None).unwrap())
+            .map(|index| mnemonic.standard_address(*index, 0).unwrap().address())
             .collect();
         let used = Arc::new(used);
         let inspected = Arc::new(AtomicU32::new(0));
         let addresses = scan_with::<MnemonicError, _, _, _, _>(
             |address_index| {
-                let address = mnemonic.standard_address(address_index, None);
+                let address = mnemonic.standard_address(address_index, 0);
                 async move { address }
             },
             {

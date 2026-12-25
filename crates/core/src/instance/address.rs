@@ -1,12 +1,13 @@
 use std::future::Future;
 
-use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;
 
 use super::{Instance, InstanceError, keys};
-use crate::{mnemonic::Mnemonic, profile::ProfileRecord, vault::DerivedAddress};
-
-const MAX_INDEX: u32 = 1000;
+use crate::{
+    derived_address::DerivedAddress,
+    mnemonic::{Mnemonic, MnemonicError, scan::MAX_INDEX},
+    profile::ProfileRecord,
+};
 
 impl Instance {
     /// The next clean unstored standard address for `profile`.
@@ -37,23 +38,20 @@ impl Instance {
     where
         E: From<InstanceError>,
         A: FnMut(u32) -> AFut,
-        AFut: Future<Output = Result<Address, E>>,
+        AFut: Future<Output = Result<DerivedAddress, E>>,
     {
         let mut index = self.next_fresh_index(profile).await?;
         loop {
             if index >= MAX_INDEX {
-                return Err(
-                    InstanceError::Mnemonic(crate::mnemonic::MnemonicError::ScanLimit(MAX_INDEX))
-                        .into(),
-                );
+                return Err(InstanceError::Mnemonic(MnemonicError::ScanLimit(MAX_INDEX)).into());
             }
             let address = address_at(index).await?;
             if !endpoint
-                .has_activity(address)
+                .has_activity(address.address())
                 .await
                 .map_err(InstanceError::from)?
             {
-                return Ok(DerivedAddress::new(address, index));
+                return Ok(address);
             }
             index = index.saturating_add(1);
         }
@@ -88,7 +86,7 @@ impl Instance {
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::{Bytes, U64, U256};
+    use alloy_primitives::{Address, Bytes, U64, U256};
     use alloy_transport::mock::Asserter;
     use edw_network::test_support::mocked_provider;
     use edw_primitives::NetworkId;
@@ -108,7 +106,12 @@ mod tests {
             .fresh_address_with(
                 &ProfileRecord::new(0, 0, None),
                 mocked_provider(&mock).as_ref(),
-                |index| async move { Ok::<_, InstanceError>(Address::with_last_byte(index as u8)) },
+                |index| async move {
+                    Ok::<_, InstanceError>(DerivedAddress::new(
+                        Address::with_last_byte(index as u8),
+                        index,
+                    ))
+                },
             )
             .await
             .unwrap();

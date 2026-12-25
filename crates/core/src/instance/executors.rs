@@ -5,7 +5,7 @@ use edw_executor_simple::SimpleExecutor;
 use edw_signer_private_key::PrivateKeySigner;
 
 use super::{Instance, InstanceError};
-use crate::{mnemonic::Mnemonic, profile::ProfileRecord, vault::DerivedAddress};
+use crate::{derived_address::DerivedAddress, mnemonic::Mnemonic, profile::ProfileRecord};
 
 impl Instance {
     /// Builds the executor for the given `account` and network endpoint.
@@ -44,7 +44,7 @@ mod tests {
             .await
             .with_endpoint(mocked_provider(&asserter));
         let (_, profile) = instance.generate_profile(false, 2, None).await.unwrap();
-        let account = DerivedAddress::new(instance.standard_address(&profile, 3).await.unwrap(), 3);
+        let account = instance.standard_address(&profile, 3).await.unwrap();
 
         let executor = instance.executor_for(&profile, &account).await.unwrap();
 

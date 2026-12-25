@@ -197,7 +197,7 @@ mod tests {
     use edw_primitives::NetworkId;
 
     use super::*;
-    use crate::vault::DerivedAddress;
+    use crate::derived_address::DerivedAddress;
 
     fn record(index: u8) -> AddressVaultRecord {
         AddressVaultRecord {

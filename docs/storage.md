@@ -17,8 +17,8 @@ keyring                 # Keyring { mnemonics, external_signers }: recovery phra
 profiles                # ProfileIndex, a Vec<ProfileRecord { m, x, name }>
 assets:{m}:{x}          # ProfileAssets { opted_in, opted_out }: ERC-20s the profile adds to or drops from the defaults
 nextAddress:{m}:{x}     # the lowest address index `receive` has not handed out
-vaults:{m}:{x}          # Vec<VaultRecord { kind, id }>, in the order added
-derivedAddress:{id}     # DerivedAddress { address, index }, for an `address` vault
+addressVaults:{m}:{x}   # Vec<AddressVaultRecord { inner: DerivedAddress { address, index } }>, in the order added
+stealthVault:{m}:{x}    # StealthVaultRecord { inner: StealthScan { stealth_addresses, next_block } }
 ```
 
 A key is a name and its ids, each length-prefixed, so no two keys share a path.

@@ -1,11 +1,7 @@
 use std::{fmt, time::Duration};
 
 use clap::{Args, Subcommand};
-use edw_core::{
-    instance::Instance,
-    profile::ProfileRecord,
-    vault::{AddressVaultRecord, DerivedAddress},
-};
+use edw_core::{instance::Instance, profile::ProfileRecord, vault::AddressVaultRecord};
 use serde::Serialize;
 
 use crate::{
@@ -171,8 +167,7 @@ async fn first_address_vault(
     instance: &Instance,
     profile: &ProfileRecord,
 ) -> Result<Vec<AddressVaultRecord>, anyhow::Error> {
-    let address = instance.standard_address(profile, 0).await?;
-    let inner = DerivedAddress::new(address, 0);
+    let inner = instance.standard_address(profile, 0).await?;
     Ok(vec![AddressVaultRecord { inner }])
 }
 

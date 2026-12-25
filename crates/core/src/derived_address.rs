@@ -11,7 +11,7 @@ pub struct DerivedAddress {
 impl DerivedAddress {
     /// Does not check that `address` was derived at `index`.
     #[must_use]
-    pub const fn new(address: Address, index: u32) -> Self {
+    pub(crate) const fn new(address: Address, index: u32) -> Self {
         Self { address, index }
     }
 
