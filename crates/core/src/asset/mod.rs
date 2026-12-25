@@ -124,9 +124,7 @@ impl Asset {
     /// The native asset of `network`.
     #[must_use]
     pub const fn native(network: NetworkId) -> Self {
-        match network {
-            _ => Self::native_const(network.0, ETH_METADATA),
-        }
+        Self::native_const(network.0, ETH_METADATA)
     }
 
     /// The assets a new profile on `network` tracks. Always includes the native asset.
