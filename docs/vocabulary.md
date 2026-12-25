@@ -49,7 +49,7 @@ Example:
 
 ## Asset
 
-Assets are configured wallet-wide. A profile tracks the network's defaults, can opt out of them, and can opt into more.
+Asset metadata is registered wallet-wide. Each profile tracks its own set of assets, which starts as the network's defaults.
 Prefer 'asset' over 'token' or 'currency'.
 
 ### Metadata

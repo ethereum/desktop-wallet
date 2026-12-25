@@ -1,21 +1,21 @@
 # Storage
 
 EDW keeps one encrypted store per network.
-It holds that network's RPC configs, bundler URLs, ERC-20s, the keyring, and the profiles.
+It holds that network's RPC configs, bundler URLs, asset metadata, the keyring, and the profiles.
 
 ## Layout
 
 ```sh
 <data-dir>/<network>/store.redb   # <network> is "mainnet", "sepolia", "local", or the numeric network id
 
-network                 # Network { id, native_asset }
+network                 # Network { id }
 rpcConfigs              # Vec<RpcConfig { name, kind, event_block_range, call_interval_ms }>
 activeRpcConfig         # name of the active RPC config
 bundlerConfig           # Vec<String>, bundler URLs in fallback order
-erc20s                  # Vec<Erc20Asset { address, symbol, decimals }>, the ERC-20s known on this network
+assets                  # BTreeMap<AssetId, AssetMetadata { name, symbol, decimals }>, every asset known on this network
 keyring                 # Keyring { mnemonics, external_signers }: recovery phrases and signers holding their own keys
 profiles                # ProfileIndex, a Vec<ProfileRecord { m, x, name }>
-assets:{m}:{x}          # ProfileAssets { opted_in, opted_out }: ERC-20s the profile adds to or drops from the defaults
+assets:{m}:{x}          # BTreeSet<AssetId>, the assets the profile tracks; seeded with the network's defaults when the profile is created
 nextAddress:{m}:{x}     # the lowest address index `receive` has not handed out
 addressVaults:{m}:{x}   # Vec<AddressVaultRecord { inner: DerivedAddress { address, index } }>, in the order added
 stealthVault:{m}:{x}    # StealthVaultRecord { inner: StealthScan { stealth_addresses, next_block } }

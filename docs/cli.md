@@ -25,9 +25,9 @@ edw profile rescan [-p PROFILE] # scans a profile's addresses again and adds an 
 edw profile rename <new-name> [-p PROFILE] # sets a profile's name, or clears it with `-`
 edw profile reveal-phrase [-p PROFILE] # shows a profile's recovery phrase, at a terminal only
 
-edw asset list [-p PROFILE] # the ERC-20s a profile tracks: the network's defaults, minus removed ones, then added ones
-edw asset add <symbol|address> [-p PROFILE] # tracks an ERC-20, or tracks a removed default again. A symbol names a tracked token or a network default
-edw asset remove <symbol|address> [-p PROFILE] # stops tracking an ERC-20. That hides its public balance
+edw asset list [-p PROFILE] # the assets a profile tracks. A new profile starts with ETH and the network's default ERC-20s
+edw asset add <symbol|address> [-p PROFILE] # tracks an ERC-20. A symbol names a token this wallet has already registered, such as a network default; any other needs its address
+edw asset remove <symbol|address> [-p PROFILE] # stops tracking an ERC-20, which hides its balance. ETH is always tracked
 edw balance [-p PROFILE] [--detailed] # each asset's public, private and total holdings. --detailed lists each vault
 edw receive [--peek] [-p PROFILE] # the next unused standard address
 edw receive --stealth [-p PROFILE] # the profile's scheme 3 stealth meta address
@@ -47,7 +47,7 @@ The session, password included, is a plaintext file under `$XDG_RUNTIME_DIR/edw`
 
 `transfer` moves ETH or a tracked ERC-20 from an account. At a terminal it asks for anything left off the command line, offering a list where the choices are known, then waits for an explicit yes before broadcasting. After a successful run that asked for anything, stderr shows the command with each answer as a flag, after `With your answers as flags:`. It never includes a recovery phrase or `--yes`, so running it still asks before broadcasting, and the network is still the one chosen at unlock. `--non-interactive` asks for nothing; broadcasting also requires `--yes`. `--dry-run` never broadcasts and does not need `--yes`. From a hardware wallet profile, `transfer` connects to the device only after that yes. A rejection on the device fails the command with nothing broadcast.
 
-`--asset` takes a symbol, case insensitive, or the token's address. Without it, `transfer` offers ETH and the profile's tracked tokens at a terminal, and uses ETH anywhere else.
+`--asset` takes a symbol, case insensitive, or the token's address. Without it, `transfer` offers the profile's tracked assets at a terminal, and uses ETH anywhere else.
 
 A transfer from an index or address is an ordinary transaction. A transfer to a new stealth address announces and pays it in one ERC-4337 user operation from the sending account. The operation installs the EIP-7702 delegation when the account does not already have it, and the account pays gas from its own ETH. Mainnet and Sepolia start on the bundler `https://public.pimlico.io/v2/{chainId}/rpc`. Further URLs added with `network bundler add` are fallbacks, tried in order. A failed estimate or send tries the next URL. The receipt is read from the bundler that accepted the operation.
 
