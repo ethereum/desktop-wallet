@@ -103,8 +103,8 @@ pub async fn run(global: &GlobalArgs, args: &RegisterStealthArgs) -> Result<(), 
 
     let mut report = RegisterStealthReport {
         dry_run: args.dry_run,
-        from: account.address.to_string(),
-        from_index: account.index,
+        from: account.address().to_string(),
+        from_index: account.index(),
         registry: deployment.registry.to_string(),
         max_fee: format_eth(prepared.fee.max),
         fee: None,
@@ -115,7 +115,8 @@ pub async fn run(global: &GlobalArgs, args: &RegisterStealthArgs) -> Result<(), 
     }
     let summary = format!(
         "Register this profile's stealth meta address against {} ({}).\nThe registration is public.\nIt installs the 7702 delegation if missing.",
-        account.index, account.address
+        account.index(),
+        account.address()
     );
     if !confirm(input, &args.consent, &summary)? {
         declined();

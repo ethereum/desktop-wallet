@@ -79,10 +79,10 @@ pub fn account_at(
     profile_index: u32,
     index: u32,
 ) -> Result<DerivedAddress, anyhow::Error> {
-    Ok(DerivedAddress {
-        address: mnemonic.standard_address(index, profile_index)?,
+    Ok(DerivedAddress::new(
+        mnemonic.standard_address(index, profile_index)?,
         index,
-    })
+    ))
 }
 
 pub fn account_by_address(
@@ -93,7 +93,7 @@ pub fn account_by_address(
     let address = parse_address(address)?;
     for index in 0..1000 {
         let account = account_at(mnemonic, profile_index, index)?;
-        if account.address == address {
+        if account.address() == address {
             return Ok(account);
         }
     }

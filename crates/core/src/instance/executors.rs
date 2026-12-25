@@ -17,7 +17,7 @@ impl Instance {
         let endpoint = self.rpc().await?;
         let phrase = self.recovery_phrase(profile).await?;
         let key = Mnemonic::parse(phrase.as_str())?
-            .standard_address_key(account.index, profile.profile_index)?;
+            .standard_address_key(account.index(), profile.profile_index)?;
         let signer = Arc::new(PrivateKeySigner::from_signing_key(key));
 
         Ok(Box::new(
@@ -44,13 +44,10 @@ mod tests {
             .await
             .with_endpoint(mocked_provider(&asserter));
         let (_, profile) = instance.generate_profile(false, 2, None).await.unwrap();
-        let account = DerivedAddress {
-            address: instance.standard_address(&profile, 3).await.unwrap(),
-            index: 3,
-        };
+        let account = DerivedAddress::new(instance.standard_address(&profile, 3).await.unwrap(), 3);
 
         let executor = instance.executor_for(&profile, &account).await.unwrap();
 
-        assert_eq!(executor.address(), account.address);
+        assert_eq!(executor.address(), account.address());
     }
 }

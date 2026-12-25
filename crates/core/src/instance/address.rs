@@ -4,15 +4,9 @@ use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;
 
 use super::{Instance, InstanceError, keys};
-use crate::{mnemonic::Mnemonic, profile::ProfileRecord};
+use crate::{mnemonic::Mnemonic, profile::ProfileRecord, vault::DerivedAddress};
 
 const MAX_INDEX: u32 = 1000;
-
-/// A standard address this profile has not handed out, and that has no on-chain activity.
-pub struct FreshAddress {
-    pub index: u32,
-    pub address: Address,
-}
 
 impl Instance {
     /// The next clean unstored standard address for `profile`.
@@ -26,7 +20,7 @@ impl Instance {
         profile: &ProfileRecord,
         mnemonic: &Mnemonic,
         endpoint: &dyn NetworkEndpoint,
-    ) -> Result<FreshAddress, InstanceError> {
+    ) -> Result<DerivedAddress, InstanceError> {
         self.fresh_address_with(profile, endpoint, |index| async move {
             Ok(mnemonic.standard_address(index, profile.profile_index)?)
         })
@@ -39,7 +33,7 @@ impl Instance {
         profile: &ProfileRecord,
         endpoint: &dyn NetworkEndpoint,
         mut address_at: A,
-    ) -> Result<FreshAddress, E>
+    ) -> Result<DerivedAddress, E>
     where
         E: From<InstanceError>,
         A: FnMut(u32) -> AFut,
@@ -59,7 +53,7 @@ impl Instance {
                 .await
                 .map_err(InstanceError::from)?
             {
-                return Ok(FreshAddress { index, address });
+                return Ok(DerivedAddress::new(address, index));
             }
             index = index.saturating_add(1);
         }
@@ -119,8 +113,8 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(fresh.index, 1);
-        assert_eq!(fresh.address, Address::with_last_byte(1));
+        assert_eq!(fresh.index(), 1);
+        assert_eq!(fresh.address(), Address::with_last_byte(1));
         assert!(mock.read_q().is_empty());
     }
 }

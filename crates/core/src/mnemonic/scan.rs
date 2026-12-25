@@ -4,6 +4,7 @@ use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;
 
 use super::{Mnemonic, MnemonicError};
+use crate::vault::DerivedAddress;
 
 const BATCH_SIZE: u32 = 10;
 const MAX_INDEX: u32 = 1000;
@@ -13,7 +14,7 @@ const MAX_INDEX: u32 = 1000;
 pub struct EoaScan {
     /// Addresses from index 0 through the last used index, inclusive.
     /// Empty when nothing was used.
-    pub addresses: Vec<(u32, Address)>,
+    pub addresses: Vec<DerivedAddress>,
     pub last_used: Option<u32>,
     pub next_unused: u32,
 }
@@ -58,7 +59,7 @@ where
         let mut batch_used = false;
         for address_index in start..start.saturating_add(BATCH_SIZE) {
             let address = address_at(address_index).await?;
-            scanned.push((address_index, address));
+            scanned.push(DerivedAddress::new(address, address_index));
             if is_used(address).await? {
                 last_used = Some(address_index);
                 batch_used = true;
@@ -157,8 +158,8 @@ mod tests {
         assert_eq!(scan.last_used, Some(15));
         assert_eq!(scan.next_unused, 16);
         assert_eq!(scan.addresses.len(), 16);
-        assert_eq!(scan.addresses[0].0, 0);
-        assert_eq!(scan.addresses[15].0, 15);
+        assert_eq!(scan.addresses[0].index(), 0);
+        assert_eq!(scan.addresses[15].index(), 15);
     }
 
     #[tokio::test]
@@ -183,8 +184,8 @@ mod tests {
         assert_eq!(
             scan.addresses,
             [
-                (0, address!("0x9858EfFD232B4033E47d90003D41EC34EcaEda94")),
-                (1, address!("0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0")),
+                DerivedAddress::new(address!("0x9858EfFD232B4033E47d90003D41EC34EcaEda94"), 0),
+                DerivedAddress::new(address!("0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0"), 1),
             ]
         );
     }

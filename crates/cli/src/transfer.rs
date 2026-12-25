@@ -322,16 +322,16 @@ async fn source(
         .map(|record| record.inner)
         .collect();
     let (index, address) = if let Ok(index) = from.parse::<u32>() {
-        if let Some(stored) = stored.iter().find(|stored| stored.index == index) {
-            (index, stored.address)
+        if let Some(stored) = stored.iter().find(|stored| stored.index() == index) {
+            (index, stored.address())
         } else {
             let device = connect_seed_device(&external).await?;
             (index, device.standard_address(index, profile_index).await?)
         }
     } else {
         let address = parse_address(from)?;
-        if let Some(stored) = stored.iter().find(|stored| stored.address == address) {
-            (stored.index, address)
+        if let Some(stored) = stored.iter().find(|stored| stored.address() == address) {
+            (stored.index(), address)
         } else {
             (
                 handed_out_index(plan, &external, &stored, address).await?,
@@ -339,7 +339,7 @@ async fn source(
             )
         }
     };
-    Ok(DerivedAddress { address, index })
+    Ok(DerivedAddress::new(address, index))
 }
 
 /// Finds `address` among the handed-out indices that have no address vault yet.
@@ -353,7 +353,7 @@ async fn handed_out_index(
 ) -> Result<u32, anyhow::Error> {
     let profile_index = plan.profile.profile_index;
     let unstored: Vec<u32> = (0..plan.instance.next_fresh_index(plan.profile).await?)
-        .filter(|index| !stored.iter().any(|stored| stored.index == *index))
+        .filter(|index| !stored.iter().any(|stored| stored.index() == *index))
         .collect();
     if !unstored.is_empty() {
         let device = connect_seed_device(external).await?;
@@ -439,7 +439,7 @@ fn pick_asset(tracked: &[Erc20Asset], input: Input) -> Result<Asset, anyhow::Err
 async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), anyhow::Error> {
     let endpoint = plan.endpoint.as_ref();
 
-    let DerivedAddress { address, index } = account;
+    let (address, index) = (account.address(), account.index());
     let vault = AddressVault::new(address, plan.endpoint.clone());
     let asset_id = plan.asset.id(plan.instance.network().id);
     let call = vault.transfer(plan.to.address, &asset_id, plan.amount);

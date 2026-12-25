@@ -58,12 +58,6 @@ pub struct ProfileSummary {
     display_name: String,
 }
 
-#[derive(Serialize)]
-struct ScannedAddress {
-    index: u32,
-    address: String,
-}
-
 impl ProfileSummary {
     pub fn new(profile: &ProfileRecord) -> Self {
         Self {
@@ -78,15 +72,6 @@ impl ProfileSummary {
 impl fmt::Display for ProfileSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.display_name)
-    }
-}
-
-impl From<AddressVaultRecord> for ScannedAddress {
-    fn from(vault: AddressVaultRecord) -> Self {
-        Self {
-            index: vault.inner.index,
-            address: vault.inner.address.to_string(),
-        }
     }
 }
 
@@ -187,7 +172,7 @@ async fn first_address_vault(
     profile: &ProfileRecord,
 ) -> Result<Vec<AddressVaultRecord>, anyhow::Error> {
     let address = instance.standard_address(profile, 0).await?;
-    let inner = DerivedAddress { address, index: 0 };
+    let inner = DerivedAddress::new(address, 0);
     Ok(vec![AddressVaultRecord { inner }])
 }
 
