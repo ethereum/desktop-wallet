@@ -314,7 +314,13 @@ async fn source(
             account_by_address(&phrase, profile_index, from)
         };
     };
-    let stored = plan.instance.stored_address_accounts(plan.profile).await?;
+    let stored: Vec<DerivedAddress> = plan
+        .instance
+        .address_vault_records(plan.profile)
+        .await?
+        .into_iter()
+        .map(|record| record.inner)
+        .collect();
     let (index, address) = if let Ok(index) = from.parse::<u32>() {
         if let Some(stored) = stored.iter().find(|stored| stored.index == index) {
             (index, stored.address)
@@ -432,6 +438,7 @@ fn pick_asset(tracked: &[Erc20Asset], input: Input) -> Result<Asset, anyhow::Err
 
 async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), anyhow::Error> {
     let endpoint = plan.endpoint.as_ref();
+
     let DerivedAddress { address, index } = account;
     let vault = AddressVault::new(address, plan.endpoint.clone());
     let asset_id = plan.asset.id(plan.instance.network().id);
@@ -464,10 +471,7 @@ async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), an
     }
     let transfer_value = call.value;
     let calls: Vec<Call> = plan.announce_call.iter().cloned().chain([call]).collect();
-    let executor = plan
-        .instance
-        .executor_for(plan.profile, &account, &plan.endpoint)
-        .await?;
+    let executor = plan.instance.executor_for(plan.profile, &account).await?;
     let prepared = executor.prepare(&calls).await?;
     let max_fee = prepared.fee.max;
     let needed = transfer_value + max_fee;

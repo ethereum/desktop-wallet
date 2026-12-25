@@ -1,12 +1,11 @@
 use edw_network::{Network, RpcConfig};
 use edw_store::Key;
-use edw_vault_stealth::StealthScan;
 
 use crate::{
     asset::{Erc20Asset, ProfileAssets},
     keyring::Keyring,
     profile::{ProfileIndex, ProfileRecord},
-    vault::{DerivedAddress, VaultRecord},
+    vault::{AddressVaultRecord, StealthVaultRecord},
 };
 
 pub const NETWORK: Key<Network> = Key::new("network");
@@ -27,16 +26,12 @@ pub fn next_address(profile: &ProfileRecord) -> Key<u32> {
     profile_key("nextAddress", profile)
 }
 
-pub fn vaults(profile: &ProfileRecord) -> Key<Vec<VaultRecord>> {
-    profile_key("vaults", profile)
+pub fn address_vaults(profile: &ProfileRecord) -> Key<Vec<AddressVaultRecord>> {
+    profile_key("addressVaults", profile)
 }
 
-pub fn derived_address(vault: &VaultRecord) -> Key<DerivedAddress> {
-    Key::new("derivedAddress").with(vault.id)
-}
-
-pub fn stealth_scan(profile: &ProfileRecord) -> Key<StealthScan> {
-    profile_key("stealthScan", profile)
+pub fn stealth_vault(profile: &ProfileRecord) -> Key<StealthVaultRecord> {
+    profile_key("stealthVault", profile)
 }
 
 fn profile_key<T>(name: &'static str, profile: &ProfileRecord) -> Key<T> {

@@ -33,10 +33,7 @@ async fn scan_next_batch_finds_the_announced_stealth_address()
         .await?
         .get_receipt()
         .await?;
-    let scan = StealthScan {
-        stealth_addresses: BTreeSet::new(),
-        next_block: deployment.deployed_block,
-    };
+    let scan = StealthScan::new(deployment.deployed_block);
     let mut stealth_vault = StealthVault::new(
         account,
         deployment,

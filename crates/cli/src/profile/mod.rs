@@ -1,12 +1,11 @@
 use std::{fmt, time::Duration};
 
-use alloy_primitives::Address;
 use clap::{Args, Subcommand};
 use edw_core::{
-    external_signer::SeedDevice, instance::Instance, mnemonic::scan::EoaScan,
+    instance::Instance,
     profile::ProfileRecord,
+    vault::{AddressVaultRecord, DerivedAddress},
 };
-use edw_network::NetworkEndpoint;
 use serde::Serialize;
 
 use crate::{
@@ -82,11 +81,11 @@ impl fmt::Display for ProfileSummary {
     }
 }
 
-impl From<(u32, Address)> for ScannedAddress {
-    fn from((index, address): (u32, Address)) -> Self {
+impl From<AddressVaultRecord> for ScannedAddress {
+    fn from(vault: AddressVaultRecord) -> Self {
         Self {
-            index,
-            address: address.to_string(),
+            index: vault.inner.index,
+            address: vault.inner.address.to_string(),
         }
     }
 }
@@ -182,57 +181,44 @@ impl ProfileArg {
     }
 }
 
-/// Adds an address vault to `profile`, which is on a recovery phrase, for each address in `scan`,
-/// or for address 0 when there are none. Returns the ones added.
-async fn add_phrase_vaults(
+/// The address vaults to add to a new profile with no known used addresses.
+async fn first_address_vault(
     instance: &Instance,
     profile: &ProfileRecord,
-    scan: Option<&EoaScan>,
-) -> Result<Vec<(u32, Address)>, anyhow::Error> {
-    let first = instance.standard_address(profile, 0).await?;
-    Ok(instance
-        .add_scanned_address_vaults(profile, scan, first)
-        .await?)
+) -> Result<Vec<AddressVaultRecord>, anyhow::Error> {
+    let address = instance.standard_address(profile, 0).await?;
+    let inner = DerivedAddress { address, index: 0 };
+    Ok(vec![AddressVaultRecord { inner }])
 }
 
 /// Scans `profile`'s addresses, or `None` if the scan fails.
 ///
 /// On failure, warns on stderr that only address 0 gets an address vault.
-async fn scan(instance: &Instance, profile: &ProfileRecord) -> Option<EoaScan> {
-    let scan = match instance.rpc().await.map_err(anyhow::Error::from) {
-        Ok(endpoint) => scan_on(instance, profile, None, endpoint.as_ref()).await,
-        Err(error) => Err(error),
-    };
-    scan.map_err(|error| {
-        eprintln!(
-            "The address scan failed, so only address 0 gets an address vault: {}",
-            failure::describe(&error)
-        );
-    })
-    .ok()
+async fn try_scan(instance: &Instance, profile: &ProfileRecord) -> Option<Vec<AddressVaultRecord>> {
+    scan(instance, profile)
+        .await
+        .map_err(|error| {
+            eprintln!(
+                "The address scan failed, so only address 0 gets an address vault: {}",
+                failure::describe(&error)
+            );
+        })
+        .ok()
 }
 
-async fn scan_on(
+/// Scans `profile`'s addresses, reporting progress on stderr.
+async fn scan(
     instance: &Instance,
     profile: &ProfileRecord,
-    device: Option<&dyn SeedDevice>,
-    endpoint: &dyn NetworkEndpoint,
-) -> Result<EoaScan, anyhow::Error> {
+) -> Result<Vec<AddressVaultRecord>, anyhow::Error> {
     eprintln!("Scanning standard addresses...");
-    let scanning = async {
-        match device {
-            Some(device) => Ok(device
-                .scan_standard_eoas(profile.profile_index, endpoint)
-                .await?),
-            None => Ok(instance.scan_profile(profile, endpoint).await?),
-        }
-    };
+    let scanning = instance.scan_address_vaults(profile);
     tokio::pin!(scanning);
     let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
     heartbeat.tick().await;
     loop {
         tokio::select! {
-            result = &mut scanning => break result,
+            result = &mut scanning => break Ok(result?),
             _ = heartbeat.tick() => eprintln!("Still scanning standard addresses..."),
         }
     }

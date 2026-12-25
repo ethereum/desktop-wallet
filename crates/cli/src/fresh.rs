@@ -1,7 +1,10 @@
 use std::fmt;
 
 use clap::Args;
-use edw_core::recipient::encode_meta_stealth_address_scheme_3;
+use edw_core::{
+    recipient::encode_meta_stealth_address_scheme_3,
+    vault::{AddressVaultRecord, DerivedAddress},
+};
 use serde::Serialize;
 
 use crate::{
@@ -105,8 +108,12 @@ pub async fn run(global: &GlobalArgs, args: &ReceiveArgs) -> Result<(), anyhow::
         false
     } else {
         instance.commit_fresh_address(&profile, fresh.index).await?;
+        let inner = DerivedAddress {
+            address: fresh.address,
+            index: fresh.index,
+        };
         instance
-            .add_address_vault(&profile, fresh.index, fresh.address)
+            .add_address_vault(&profile, AddressVaultRecord { inner })
             .await?;
         true
     };

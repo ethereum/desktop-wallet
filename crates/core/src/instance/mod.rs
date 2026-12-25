@@ -8,7 +8,6 @@ use edw_primitives::NetworkId;
 use edw_store::{BackendError, Store, StoreError};
 use edw_store_redb::RedbBackend;
 use edw_vault_stealth::StealthVaultError;
-use uuid::Uuid;
 
 use crate::{
     asset::AssetError, fs::create_private_dir, mnemonic::MnemonicError, profile::ProfileError,
@@ -51,8 +50,6 @@ pub enum InstanceError {
     Store(#[from] StoreError),
     #[error("the {0} instance has no network record; run `edw unlock --network {0}`")]
     MissingNetwork(NetworkId),
-    #[error("vault {0} has no address record")]
-    MissingAddress(Uuid),
     #[error("RPC config name cannot be empty")]
     EmptyRpcConfigName,
     #[error("RPC config `{0}` already exists")]
