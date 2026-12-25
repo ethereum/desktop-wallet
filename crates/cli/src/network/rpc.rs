@@ -1,10 +1,10 @@
 use std::{fmt, num::NonZeroU64, time::Duration};
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, builder::NonEmptyStringValueParser};
 use edw_network::{DEFAULT_EVENT_BLOCK_RANGE, RpcConfig, RpcConfigKind};
 use serde::Serialize;
 
-use crate::{GlobalArgs, report::Report};
+use crate::{GlobalArgs, failure, report::Report};
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
@@ -22,6 +22,7 @@ pub struct RpcConfigListArgs {}
 #[derive(Args, Debug)]
 pub struct RpcConfigAddArgs {
     /// A name to select this RPC config by.
+    #[arg(value_parser = NonEmptyStringValueParser::new())]
     name: String,
     /// http or https JSON-RPC URL.
     #[arg(long)]
@@ -158,13 +159,13 @@ impl Command {
 impl RpcConfigListArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
-        let active = instance.active_rpc_config_name().await?;
+        let active = instance.active_rpc_config().await?.map(|(id, _)| id);
         let rpc_configs = instance
             .rpc_configs()
             .await?
             .into_iter()
-            .map(|config| {
-                let active = active.as_deref() == Some(config.name.as_str());
+            .map(|(id, config)| {
+                let active = active == Some(id);
                 RpcConfigSummary::new(config, active)
             })
             .collect();
@@ -174,19 +175,26 @@ impl RpcConfigListArgs {
 
 impl RpcConfigAddArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
-        let instance = global.open().await?;
+        let mut instance = global.open().await?;
         let config = RpcConfig::with_call_interval(
             self.name.clone(),
             &self.url,
             self.blockrange,
             self.interval,
         )?;
-        instance.add_rpc_config(config.clone()).await?;
-        if self.r#use {
-            instance.use_rpc_config(&self.name).await?;
+        let configs = instance.rpc_configs().await?;
+        if configs.values().any(|existing| existing.name == self.name) {
+            return Err(failure::usage(format!(
+                "RPC config `{}` already exists",
+                self.name
+            )));
         }
-        let active =
-            instance.active_rpc_config_name().await?.as_deref() == Some(self.name.as_str());
+        let id = instance.add_rpc_config(config.clone()).await?;
+        if self.r#use {
+            instance.activate_rpc_config(id).await?;
+        }
+        let active = instance.active_rpc_config().await?;
+        let active = active.is_some_and(|(active, _)| active == id);
         RpcConfigAddReport {
             rpc_config: RpcConfigSummary::new(config, active),
         }
@@ -196,7 +204,14 @@ impl RpcConfigAddArgs {
 
 impl RpcConfigUseArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
-        global.open().await?.use_rpc_config(&self.name).await?;
+        let mut instance = global.open().await?;
+        let configs = instance.rpc_configs().await?;
+        let (id, _) = configs
+            .iter()
+            .find(|(_, config)| config.name == self.name)
+            .ok_or_else(|| failure::usage(format!("no RPC config `{}`", self.name)))?;
+
+        instance.activate_rpc_config(*id).await?;
         RpcConfigUseReport {
             name: self.name.clone(),
         }

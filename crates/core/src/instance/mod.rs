@@ -1,13 +1,18 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub use address::FreshAddress;
 pub use data_dir::DataDir;
 use edw_executor_simple::SimpleExecutorError;
-use edw_network::{Network, NetworkEndpointError};
+use edw_network::{Network, NetworkEndpoint, NetworkEndpointError};
 use edw_primitives::NetworkId;
 use edw_store::{BackendError, Store, StoreError};
 use edw_store_redb::RedbBackend;
 use edw_vault_stealth::StealthVaultError;
+use tokio::sync::OnceCell;
+use uuid::Uuid;
 
 use crate::{
     asset::AssetError, fs::create_private_dir, mnemonic::MnemonicError, profile::ProfileError,
@@ -26,8 +31,9 @@ const STORE_FILE: &str = "store.redb";
 
 /// One opened wallet instance: the encrypted store of a single network.
 pub struct Instance {
-    network: Network,
     store: Store,
+    network: Network,
+    endpoint: OnceCell<Arc<dyn NetworkEndpoint>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -54,8 +60,8 @@ pub enum InstanceError {
     EmptyRpcConfigName,
     #[error("RPC config `{0}` already exists")]
     DuplicateRpcConfig(String),
-    #[error("no RPC config `{0}`")]
-    UnknownRpcConfig(String),
+    #[error("rpc config `{0}` not found")]
+    RpcConfigNotFound(Uuid),
     #[error("no RPC config; add one with `edw network rpc add <name> --url <url>`")]
     NoRpcConfigs,
     #[error("bundler URL `{0}` is already configured")]
@@ -103,7 +109,11 @@ impl Instance {
             .get(&keys::NETWORK)
             .await?
             .ok_or(InstanceError::MissingNetwork(network_id))?;
-        Ok(Self { network, store })
+        Ok(Self {
+            store,
+            network,
+            endpoint: OnceCell::new(),
+        })
     }
 
     /// Opens the instance for `network_id`, and creates one on first use.
@@ -135,7 +145,11 @@ impl Instance {
         };
         tx.commit().await?;
 
-        let instance = Self { network, store };
+        let instance = Self {
+            store,
+            network,
+            endpoint: OnceCell::new(),
+        };
         if !exists {
             instance.install_default_rpc_config().await?;
             instance.install_default_bundler_config().await?;
@@ -156,6 +170,7 @@ impl Instance {
             store: Store::create(RedbBackend::in_memory(), b"password")
                 .await
                 .unwrap(),
+            endpoint: OnceCell::new(),
         }
     }
 

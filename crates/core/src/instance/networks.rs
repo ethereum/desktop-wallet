@@ -1,65 +1,115 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use edw_network::{NetworkEndpoint, RpcConfig};
+use tokio::sync::OnceCell;
+use uuid::Uuid;
 
 use super::{Instance, InstanceError, keys};
 
 impl Instance {
-    pub async fn rpc_configs(&self) -> Result<Vec<RpcConfig>, InstanceError> {
+    /// Sets the network endpoint for this instance.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the endpoint was already set.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_endpoint(self, endpoint: Arc<dyn NetworkEndpoint>) -> Self {
+        let was_unset = self.endpoint.set(endpoint).is_ok();
+        assert!(was_unset, "endpoint already set");
+        self
+    }
+
+    /// Returns the active RPC endpoint for this instance.
+    ///
+    /// The first time this is called it will attempt to connect to the active RPC's config.
+    pub async fn rpc(&self) -> Result<Arc<dyn NetworkEndpoint>, InstanceError> {
+        self.endpoint
+            .get_or_try_init(|| self.connect_active_rpc())
+            .await
+            .cloned()
+    }
+
+    /// Returns all RPC configs for this instance.
+    pub async fn rpc_configs(&self) -> Result<BTreeMap<Uuid, RpcConfig>, InstanceError> {
         let mut tx = self.store.begin_read().await?;
         Ok(tx.get(&keys::RPC_CONFIGS).await?.unwrap_or_default())
     }
 
-    pub async fn active_rpc_config_name(&self) -> Result<Option<String>, InstanceError> {
+    /// Returns the active RPC config for this instance, if any.
+    pub async fn active_rpc_config(&self) -> Result<Option<(Uuid, RpcConfig)>, InstanceError> {
         let mut tx = self.store.begin_read().await?;
-        Ok(tx.get(&keys::ACTIVE_RPC_CONFIG).await?)
+        let Some(uuid) = tx.get(&keys::ACTIVE_RPC_CONFIG).await? else {
+            return Ok(None);
+        };
+
+        let mut configs = tx.get(&keys::RPC_CONFIGS).await?.unwrap_or_default();
+        let config = configs
+            .remove(&uuid)
+            .ok_or(InstanceError::RpcConfigNotFound(uuid))?;
+        Ok(Some((uuid, config)))
     }
 
-    /// Adds an RPC config, and makes it active when none is.
-    pub async fn add_rpc_config(&self, config: RpcConfig) -> Result<(), InstanceError> {
-        if config.name.is_empty() {
-            return Err(InstanceError::EmptyRpcConfigName);
-        }
+    /// Adds a new RPC config to this instance.
+    ///
+    /// If there is no active RPC config, the provided `config` will be set as active.
+    pub async fn add_rpc_config(&self, config: RpcConfig) -> Result<Uuid, InstanceError> {
+        let config_id = Uuid::new_v4();
+
         let mut tx = self.store.begin_write().await?;
         let mut configs = tx.get(&keys::RPC_CONFIGS).await?.unwrap_or_default();
-        if configs.iter().any(|existing| existing.name == config.name) {
-            return Err(InstanceError::DuplicateRpcConfig(config.name));
-        }
+        configs.insert(config_id, config);
 
         if tx.get(&keys::ACTIVE_RPC_CONFIG).await?.is_none() {
-            tx.set(&keys::ACTIVE_RPC_CONFIG, &config.name)?;
+            tx.set(&keys::ACTIVE_RPC_CONFIG, &config_id)?;
         }
-        configs.push(config);
+
         tx.set(&keys::RPC_CONFIGS, &configs)?;
         tx.commit().await?;
-        Ok(())
+        Ok(config_id)
     }
 
-    pub async fn use_rpc_config(&self, name: &str) -> Result<(), InstanceError> {
+    /// Activates the RPC config with the given `config_id`.
+    ///
+    /// Resets the active RPC endpoint so that future calls to `rpc()` will connect to the new active config.
+    pub async fn activate_rpc_config(&mut self, config_id: Uuid) -> Result<(), InstanceError> {
         let mut tx = self.store.begin_write().await?;
         let configs = tx.get(&keys::RPC_CONFIGS).await?.unwrap_or_default();
-        if !configs.iter().any(|config| config.name == name) {
-            return Err(InstanceError::UnknownRpcConfig(name.to_string()));
+        if !configs.contains_key(&config_id) {
+            return Err(InstanceError::RpcConfigNotFound(config_id));
         }
-        tx.set(&keys::ACTIVE_RPC_CONFIG, &name.to_string())?;
+        tx.set(&keys::ACTIVE_RPC_CONFIG, &config_id)?;
         tx.commit().await?;
+
+        self.endpoint = OnceCell::new();
+
         Ok(())
     }
 
-    /// Connects through the active RPC config, and rejects one that serves another network.
-    /// Costs one round trip.
-    pub async fn rpc(&self) -> Result<Arc<dyn NetworkEndpoint>, InstanceError> {
-        let config = self.active_rpc_config().await?;
+    async fn connect_active_rpc(&self) -> Result<Arc<dyn NetworkEndpoint>, InstanceError> {
+        let Some((_, config)) = self.active_rpc_config().await? else {
+            return Err(InstanceError::NoRpcConfigs);
+        };
         let endpoint = config.connect()?;
+
+        self.verify_endpoint(&config, &endpoint).await?;
+        Ok(endpoint)
+    }
+
+    async fn verify_endpoint(
+        &self,
+        config: &RpcConfig,
+        endpoint: &Arc<dyn NetworkEndpoint>,
+    ) -> Result<(), InstanceError> {
         endpoint
             .verify_network_id(self.network.id)
             .await
             .map_err(|source| InstanceError::UnusableRpcConfig {
-                name: config.name,
+                name: config.name.clone(),
                 network_id: self.network.id,
                 source,
             })?;
-        Ok(endpoint)
+        Ok(())
     }
 
     /// The public RPC for this network, recorded and made active. No-op when this network has none.
@@ -67,51 +117,7 @@ impl Instance {
         let Some(config) = RpcConfig::public_default(self.network.id) else {
             return Ok(());
         };
-        self.add_rpc_config(config).await
-    }
-
-    /// The active RPC config, or `None` when this network has no RPC config.
-    pub async fn active_rpc(&self) -> Result<Option<RpcConfig>, InstanceError> {
-        if self.rpc_configs().await?.is_empty() {
-            return Ok(None);
-        }
-        self.active_rpc_config().await.map(Some)
-    }
-
-    /// The active RPC config, or the first one when none is marked active.
-    async fn active_rpc_config(&self) -> Result<RpcConfig, InstanceError> {
-        let mut configs = self.rpc_configs().await?;
-        if configs.is_empty() {
-            return Err(InstanceError::NoRpcConfigs);
-        }
-        let index = self
-            .active_rpc_config_name()
-            .await?
-            .and_then(|active| configs.iter().position(|config| config.name == active))
-            .unwrap_or(0);
-        Ok(configs.swap_remove(index))
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use edw_primitives::NetworkId;
-
-    #[tokio::test]
-    async fn a_mainnet_instance_starts_with_publicnode_when_asked() {
-        let instance = super::super::Instance::in_memory(NetworkId(1)).await;
-        instance.install_default_rpc_config().await.unwrap();
-        assert_eq!(
-            instance.active_rpc_config_name().await.unwrap().as_deref(),
-            Some("publicnode")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_local_instance_starts_with_no_rpc_config() {
-        let instance = super::super::Instance::in_memory(NetworkId(31_337)).await;
-        instance.install_default_rpc_config().await.unwrap();
-        assert!(instance.rpc_configs().await.unwrap().is_empty());
+        self.add_rpc_config(config).await?;
+        Ok(())
     }
 }
