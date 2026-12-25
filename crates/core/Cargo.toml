@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 async-trait = { workspace = true }
+edw-erc20.workspace = true
 edw-executor = { workspace = true }
 edw-executor-simple = { workspace = true }
 edw-network = { workspace = true }

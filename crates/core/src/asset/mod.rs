@@ -1,20 +1,10 @@
-//! The assets a wallet reads balances for.
-//!
-//! A default's metadata is fixed here. A profile tracks every default unless it opts out, and
-//! tracks any other ERC-20 it opts into. That other token's metadata is read from the network
-//! once, when it is first opted into, and is then registered wallet-wide.
-//!
-//! Functions take `registered`, the wallet-wide ERC-20s, and `profile`, one profile's choices.
-
 use alloy_primitives::{
     Address, U256, address,
-    utils::{ParseUnits, Unit, UnitsError, format_units, parse_units},
+    utils::{UnitsError, format_units},
 };
-use alloy_rpc_types_eth::TransactionRequest;
-use alloy_sol_types::{SolCall, sol};
-use edw_network::{NetworkEndpoint, NetworkEndpointError};
-use edw_primitives::{Call, NetworkId};
-use serde::{Deserialize, Serialize};
+use alloy_sol_types::sol;
+use edw_network::NetworkEndpointError;
+use edw_primitives::{AssetId, AssetMetadata, NetworkId};
 
 sol!(
     contract Erc20 {
@@ -24,583 +14,225 @@ sol!(
     }
 );
 
-/// Decimals of the native asset, whose balances are read in wei.
-pub const NATIVE_DECIMALS: u8 = 18;
-const UNKNOWN_SYMBOL: &str = "UNKNOWN";
-
-/// An ERC-20 with the metadata needed to display its amounts.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Erc20Asset {
-    pub address: Address,
-    pub symbol: String,
-    pub decimals: u8,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProfileAssets {
-    pub opted_in: Vec<Address>,
-    pub opted_out: Vec<Address>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ParseAmountError {
-    #[error("amount `{0}` is negative")]
-    Negative(String),
-    #[error("`{amount}` is not a decimal amount with at most {decimals} fractional digits")]
-    Invalid { amount: String, decimals: u8 },
+pub struct Asset {
+    id: AssetId,
+    metadata: AssetMetadata,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum AssetError {
+    #[error("{0} is unregistered")]
+    Unregistered(AssetId),
+    #[error("{id} is not on this wallet's network, {network}")]
+    WrongNetwork { id: AssetId, network: NetworkId },
+    #[error("amount invalid: {0}")]
+    ParseAmount(#[from] ParseAmountError),
+    #[error("amount cannot be formatted: {0}")]
+    FormatAmount(#[from] UnitsError),
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
     #[error("{0} returned no valid decimals(); it may not be an ERC-20")]
     NoDecimals(Address),
-    #[error("{0} is opted into but not registered")]
-    Unregistered(Address),
     #[error("{0} is not a tracked asset")]
     NotTracked(Address),
     #[error("{0} would refuse this transfer: a simulated transfer() returned false")]
     TransferRefused(Address),
 }
 
-impl Erc20Asset {
-    fn known(address: Address, symbol: &str, decimals: u8) -> Self {
-        Self {
-            address,
-            symbol: symbol.to_string(),
-            decimals,
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum ParseAmountError {
+    #[error("invalid amount: {0}")]
+    Invalid(String),
+    #[error("too many decimals")]
+    TooManyDecimals,
+    #[error("overflow")]
+    Overflow,
+}
+
+const ETH_METADATA: AssetMetadata = AssetMetadata::new_const("Ether", "ETH", 18);
+const USDC_METADATA: AssetMetadata = AssetMetadata::new_const("USD Coin", "USDC", 6);
+const USDT_METADATA: AssetMetadata = AssetMetadata::new_const("Tether", "USDT", 6);
+const DAI_METADATA: AssetMetadata = AssetMetadata::new_const("Dai", "DAI", 18);
+const WBTC_METADATA: AssetMetadata = AssetMetadata::new_const("Wrapped Bitcoin", "WBTC", 8);
+const WETH_METADATA: AssetMetadata = AssetMetadata::new_const("Wrapped Ether", "WETH", 18);
+
+static MAINNET_ASSETS: &[Asset] = &[
+    Asset::native_const(1, ETH_METADATA),
+    Asset::erc20_const(
+        1,
+        address!("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"),
+        USDC_METADATA,
+    ),
+    Asset::erc20_const(
+        1,
+        address!("0xdAC17F958D2ee523a2206206994597C13D831ec7"),
+        USDT_METADATA,
+    ),
+    Asset::erc20_const(
+        1,
+        address!("0x6B175474E89094C44Da98b954EedeAC495271d0F"),
+        DAI_METADATA,
+    ),
+    Asset::erc20_const(
+        1,
+        address!("0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599"),
+        WBTC_METADATA,
+    ),
+    Asset::erc20_const(
+        1,
+        address!("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"),
+        WETH_METADATA,
+    ),
+];
+
+static SEPOLIA_ASSETS: &[Asset] = &[
+    Asset::native_const(11_155_111, ETH_METADATA),
+    Asset::erc20_const(
+        11_155_111,
+        address!("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"),
+        USDC_METADATA,
+    ),
+    Asset::erc20_const(
+        11_155_111,
+        address!("0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357"),
+        DAI_METADATA,
+    ),
+    Asset::erc20_const(
+        11_155_111,
+        address!("0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"),
+        WETH_METADATA,
+    ),
+];
+
+impl Asset {
+    pub const fn new(id: AssetId, metadata: AssetMetadata) -> Self {
+        Asset { id, metadata }
+    }
+
+    pub const fn native_const(chain_id: u64, metadata: AssetMetadata) -> Self {
+        Asset {
+            id: AssetId::native(chain_id),
+            metadata,
         }
     }
-}
 
-/// The ERC-20s every profile on `network` reads, in display order.
-#[must_use]
-pub fn default_erc20s(network: NetworkId) -> Vec<Erc20Asset> {
-    match network.0 {
-        1 => vec![
-            Erc20Asset::known(
-                address!("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"),
-                "USDC",
-                6,
-            ),
-            Erc20Asset::known(
-                address!("0xdAC17F958D2ee523a2206206994597C13D831ec7"),
-                "USDT",
-                6,
-            ),
-            Erc20Asset::known(
-                address!("0x6B175474E89094C44Da98b954EedeAC495271d0F"),
-                "DAI",
-                18,
-            ),
-            Erc20Asset::known(
-                address!("0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599"),
-                "WBTC",
-                8,
-            ),
-            Erc20Asset::known(
-                address!("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"),
-                "WETH",
-                18,
-            ),
-        ],
-        11_155_111 => vec![
-            Erc20Asset::known(
-                address!("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"),
-                "USDC",
-                6,
-            ),
-            Erc20Asset::known(
-                address!("0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357"),
-                "DAI",
-                18,
-            ),
-            Erc20Asset::known(
-                address!("0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"),
-                "WETH",
-                18,
-            ),
-        ],
-        _ => vec![],
-    }
-}
-
-/// The ERC-20s a profile reads: the network's defaults, minus those it opted out of, then its
-/// opted-in assets, each once.
-pub fn profile_erc20s(
-    registered: &[Erc20Asset],
-    profile: &ProfileAssets,
-    network: NetworkId,
-) -> Result<Vec<Erc20Asset>, AssetError> {
-    let opted_out = &profile.opted_out;
-    let mut assets: Vec<Erc20Asset> = default_erc20s(network)
-        .into_iter()
-        .filter(|asset| !opted_out.contains(&asset.address))
-        .collect();
-
-    for &address in &profile.opted_in {
-        if opted_out.contains(&address) || assets.iter().any(|asset| asset.address == address) {
-            continue;
+    pub const fn erc20_const(chain_id: u64, address: Address, metadata: AssetMetadata) -> Self {
+        Asset {
+            id: AssetId::erc20(chain_id, address),
+            metadata,
         }
-        let asset = registered
-            .iter()
-            .find(|asset| asset.address == address)
-            .ok_or(AssetError::Unregistered(address))?;
-        assets.push(asset.clone());
-    }
-    Ok(assets)
-}
-
-/// Looks up an ERC-20 asset by its address, falling back to reading it from the network if not registered.
-pub async fn lookup_erc20(
-    registered: &[Erc20Asset],
-    endpoint: &dyn NetworkEndpoint,
-    network: NetworkId,
-    address: Address,
-) -> Result<Erc20Asset, AssetError> {
-    if let Some(asset) = default_erc20s(network)
-        .into_iter()
-        .chain(registered.iter().cloned())
-        .find(|asset| asset.address == address)
-    {
-        return Ok(asset);
-    }
-    read_erc20(endpoint, address).await
-}
-
-/// Opts the profile into `asset`.
-///
-/// A default needs no opt-in record. Opting into one that was opted out clears that opt-out.
-pub fn opt_in(
-    registered: &mut Vec<Erc20Asset>,
-    profile: &mut ProfileAssets,
-    network: NetworkId,
-    asset: Erc20Asset,
-) {
-    let address = asset.address;
-    if default_erc20s(network)
-        .iter()
-        .any(|default| default.address == address)
-    {
-        clear_opt_out(profile, address);
-        return;
     }
 
-    if !registered.iter().any(|known| known.address == address) {
-        registered.push(asset);
-    }
-    if !profile.opted_in.contains(&address) {
-        profile.opted_in.push(address);
-    }
-    clear_opt_out(profile, address);
-}
-
-/// Stops the profile tracking the ERC-20 at `address` and returns the asset it stopped tracking.
-///
-/// A default is recorded as opted out, so it stays out until opted back in. An extra opt-in is
-/// removed from `opted_in`. An address the profile does not track is an error.
-pub fn opt_out(
-    registered: &[Erc20Asset],
-    profile: &mut ProfileAssets,
-    network: NetworkId,
-    address: Address,
-) -> Result<Erc20Asset, AssetError> {
-    let asset = if let Some(asset) = default_erc20s(network)
-        .into_iter()
-        .find(|asset| asset.address == address)
-    {
-        asset
-    } else {
-        registered
-            .iter()
-            .find(|asset| asset.address == address)
-            .cloned()
-            .ok_or(AssetError::NotTracked(address))?
-    };
-
-    let is_default = default_erc20s(network)
-        .iter()
-        .any(|asset| asset.address == address);
-    if let Some(index) = profile.opted_in.iter().position(|opted| *opted == address) {
-        profile.opted_in.remove(index);
-    } else if !is_default {
-        return Err(AssetError::NotTracked(address));
+    pub const fn default_assets(network: NetworkId) -> &'static [Asset] {
+        match network.0 {
+            1 => MAINNET_ASSETS,
+            11_155_111 => SEPOLIA_ASSETS,
+            _ => &[],
+        }
     }
 
-    if is_default {
-        remember_opt_out(profile, address);
+    pub const fn id(&self) -> AssetId {
+        self.id
     }
-    Ok(asset)
-}
 
-fn clear_opt_out(profile: &mut ProfileAssets, address: Address) {
-    profile.opted_out.retain(|opted| *opted != address);
-}
+    pub const fn metadata(&self) -> &AssetMetadata {
+        &self.metadata
+    }
 
-fn remember_opt_out(profile: &mut ProfileAssets, address: Address) {
-    if !profile.opted_out.contains(&address) {
-        profile.opted_out.push(address);
+    /// Parses a decimal amount such as `1.5` into base units of an asset with `decimals`.
+    pub fn parse_amount(&self, amount: &str) -> Result<U256, AssetError> {
+        Ok(parse_amount(amount, self.metadata.decimals as usize)?)
+    }
+
+    /// Formats a base unit amount into a human-readable decimal string for the asset.
+    pub fn format_amount(&self, amount: U256) -> Result<String, AssetError> {
+        Ok(format_amount(amount, self.metadata.decimals)?)
     }
 }
 
-/// Formats `amount` base units as a decimal string with no trailing fractional zeros, such as `1.5`.
-pub fn format_amount(amount: U256, decimals: u8) -> Result<String, UnitsError> {
-    let formatted = format_units(amount, decimals)?;
-    if !formatted.contains('.') {
-        return Ok(formatted);
+fn parse_amount(amount: &str, decimals: usize) -> Result<U256, ParseAmountError> {
+    let (whole, frac) = amount.split_once('.').unwrap_or((amount, ""));
+
+    // remove trailing zeros
+    let frac = frac.trim_end_matches('0');
+
+    let has_digits = !(whole.is_empty() && frac.is_empty());
+    let all_digits = whole
+        .bytes()
+        .chain(frac.bytes())
+        .all(|b| b.is_ascii_digit());
+    if !has_digits || !all_digits {
+        return Err(ParseAmountError::Invalid(amount.to_string()));
     }
-    Ok(formatted
+
+    if frac.len() > decimals {
+        return Err(ParseAmountError::TooManyDecimals);
+    }
+
+    let padding = std::iter::repeat(b'0').take(decimals - frac.len());
+
+    whole
+        .bytes()
+        .chain(frac.bytes())
+        .chain(padding)
+        .try_fold(U256::ZERO, |acc, b| {
+            acc.checked_mul(U256::from(10))?
+                .checked_add(U256::from(b - b'0'))
+        })
+        .ok_or(ParseAmountError::Overflow)
+}
+
+fn format_amount(amount: U256, decimals: u8) -> Result<String, UnitsError> {
+    // `format_units` always writes a `.` so this never trims a whole number's zeros.
+    Ok(format_units(amount, decimals)?
         .trim_end_matches('0')
         .trim_end_matches('.')
         .to_string())
 }
 
-/// Formats `amount` wei as a decimal ETH string, such as `1.5`.
-#[must_use]
-pub fn format_eth(amount: U256) -> String {
-    format_amount(amount, NATIVE_DECIMALS).unwrap_or_else(|_| amount.to_string())
-}
-
-/// Parses a decimal amount such as `1.5` into base units of an asset with `decimals`.
-///
-/// # Errors
-/// [`ParseAmountError::Negative`] for a negative amount, and [`ParseAmountError::Invalid`] for
-/// one that is not a decimal or has more fractional digits than `decimals`.
-pub fn parse_amount(amount: &str, decimals: u8) -> Result<U256, ParseAmountError> {
-    let invalid = || ParseAmountError::Invalid {
-        amount: amount.to_string(),
-        decimals,
-    };
-    let text = amount.trim();
-    let unsigned = text.strip_prefix('-').unwrap_or(text);
-    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
-    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
-    if whole.is_empty() && fraction.is_empty() || !digits(whole) || !digits(fraction) {
-        return Err(invalid());
-    }
-    if fraction.trim_end_matches('0').len() > usize::from(decimals) {
-        return Err(invalid());
-    }
-    match parse_units(text, decimals).map_err(|_| invalid())? {
-        ParseUnits::U256(units) => Ok(units),
-        ParseUnits::I256(_) => Err(ParseAmountError::Negative(amount.to_string())),
-    }
-}
-
-/// Simulates `transfer` from `from`, and fails when the token returns false instead of
-/// reverting.
-///
-/// Empty return data counts as success, as for tokens whose `transfer` returns nothing.
-///
-/// # Errors
-/// [`AssetError::TransferRefused`] when the token returns false, and [`AssetError::Network`]
-/// when the call reverts or the endpoint fails.
-pub async fn simulate_transfer(
-    endpoint: &dyn NetworkEndpoint,
-    from: Address,
-    transfer: &Call,
-) -> Result<(), AssetError> {
-    let returned = endpoint
-        .call(
-            TransactionRequest::default()
-                .from(from)
-                .to(transfer.target)
-                .input(transfer.data.clone().into()),
-        )
-        .await?;
-    if returned.is_empty() || Erc20::transferCall::abi_decode_returns(&returned).unwrap_or(false) {
-        Ok(())
-    } else {
-        Err(AssetError::TransferRefused(transfer.target))
-    }
-}
-
-async fn read_erc20(
-    endpoint: &dyn NetworkEndpoint,
-    address: Address,
-) -> Result<Erc20Asset, AssetError> {
-    let decimals = call(endpoint, address, &Erc20::decimalsCall {}).await?;
-    let decimals = Erc20::decimalsCall::abi_decode_returns(&decimals)
-        .ok()
-        .filter(|decimals| *decimals <= Unit::MAX.get())
-        .ok_or(AssetError::NoDecimals(address))?;
-
-    // Only an undecodable symbol falls back. The result is stored, so a transient network
-    // failure must not register UNKNOWN for good.
-    let symbol = call(endpoint, address, &Erc20::symbolCall {}).await?;
-    let symbol = Erc20::symbolCall::abi_decode_returns(&symbol)
-        .unwrap_or_else(|_| UNKNOWN_SYMBOL.to_string());
-
-    Ok(Erc20Asset {
-        address,
-        symbol,
-        decimals,
-    })
-}
-
-async fn call<C: SolCall>(
-    endpoint: &dyn NetworkEndpoint,
-    token: Address,
-    function: &C,
-) -> Result<alloy_primitives::Bytes, NetworkEndpointError> {
-    endpoint
-        .call(
-            TransactionRequest::default()
-                .to(token)
-                .input(function.abi_encode().into()),
-        )
-        .await
-}
-
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
-    use alloy_primitives::{B256, Bytes};
-    use alloy_sol_types::SolValue;
-    use alloy_transport::mock::Asserter;
-    use edw_network::test_support::mocked_provider;
-
     use super::*;
 
-    const MAINNET: NetworkId = NetworkId(1);
-    const TOKEN: Address = address!("0x1111111111111111111111111111111111111111");
-
-    fn usdc() -> Address {
-        default_erc20s(MAINNET)[0].address
-    }
-
-    fn respond(asserter: &Asserter, returns: &[u8]) {
-        asserter.push_success(&Bytes::copy_from_slice(returns));
-    }
-
     #[test]
-    fn a_negative_amount_is_refused_rather_than_wrapped() {
-        for amount in ["-1", "-0.1", "-0"] {
-            assert!(
-                matches!(parse_amount(amount, 18), Err(ParseAmountError::Negative(_))),
-                "{amount} must not parse"
-            );
-        }
-    }
-
-    #[test]
-    fn an_amount_is_read_in_the_asset_decimals() {
-        assert_eq!(parse_amount("1.5", 6).unwrap(), U256::from(1_500_000));
-        assert_eq!(
-            parse_amount("1.50000000", 6).unwrap(),
-            U256::from(1_500_000)
-        );
-    }
-
-    #[test]
-    fn digit_separators_are_refused_rather_than_misread() {
-        for amount in ["1.0_1", "1_000"] {
-            assert!(parse_amount(amount, 6).is_err(), "{amount} must not parse");
-        }
-    }
-
-    #[test]
-    fn digits_past_the_asset_decimals_are_refused_rather_than_truncated() {
-        assert!(parse_amount("1.0000001", 6).is_err());
-    }
-
-    fn transfer() -> Call {
-        let data =
-            Erc20::transferCall::new((Address::repeat_byte(0x22), U256::from(1))).abi_encode();
-        Call::new(usdc(), data.into(), U256::ZERO)
-    }
-
-    #[tokio::test]
-    async fn a_token_that_returns_false_is_refused() {
-        let asserter = Asserter::new();
-        respond(&asserter, &false.abi_encode());
-        let refused = simulate_transfer(
-            mocked_provider(&asserter).as_ref(),
-            Address::ZERO,
-            &transfer(),
-        )
-        .await;
-        assert!(matches!(refused, Err(AssetError::TransferRefused(_))));
-    }
-
-    #[tokio::test]
-    async fn a_token_that_returns_true_is_accepted() {
-        let asserter = Asserter::new();
-        respond(&asserter, &true.abi_encode());
-        simulate_transfer(
-            mocked_provider(&asserter).as_ref(),
-            Address::ZERO,
-            &transfer(),
-        )
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_token_whose_transfer_returns_nothing_is_accepted() {
-        let asserter = Asserter::new();
-        respond(&asserter, &[]);
-        simulate_transfer(
-            mocked_provider(&asserter).as_ref(),
-            Address::ZERO,
-            &transfer(),
-        )
-        .await
-        .unwrap();
-    }
-
-    #[test]
-    fn format_amount_trims_only_fractional_zeros() {
+    fn test_parse_amount() {
         let cases = [
-            (U256::from(1_500_000), 6, "1.5"),
-            (U256::from(10).pow(U256::from(18)), 18, "1"),
-            (U256::from(100), 0, "100"),
+            ("1", 0, Ok(1)),
+            ("1.", 0, Ok(1)),
+            ("1.5", 1, Ok(15)),
+            ("1.50", 2, Ok(150)),
+            ("0.1", 1, Ok(1)),
+            ("0.01", 2, Ok(1)),
+            ("0.001", 3, Ok(1)),
+            ("0", 0, Ok(0)),
+            ("asd", 0, Err(ParseAmountError::Invalid("asd".to_string()))),
+            ("-1", 1, Err(ParseAmountError::Invalid("-1".to_string()))),
+            ("1.5", 0, Err(ParseAmountError::TooManyDecimals)),
         ];
         for (amount, decimals, expected) in cases {
-            assert_eq!(format_amount(amount, decimals).unwrap(), expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn opting_into_a_default_touches_neither_the_network_nor_the_registry() {
-        let (mut registered, mut profile) = (Vec::new(), ProfileAssets::default());
-        let endpoint = mocked_provider(&Asserter::new());
-
-        let asset = lookup_erc20(&registered, endpoint.as_ref(), MAINNET, usdc())
-            .await
-            .unwrap();
-        opt_in(&mut registered, &mut profile, MAINNET, asset);
-
-        assert!(registered.is_empty());
-        assert!(profile.opted_in.is_empty());
-    }
-
-    #[tokio::test]
-    async fn metadata_is_read_once_per_wallet() {
-        let mut registered = Vec::new();
-        let asserter = Asserter::new();
-        respond(&asserter, &Erc20::decimalsCall::abi_encode_returns(&8));
-        respond(
-            &asserter,
-            &Erc20::symbolCall::abi_encode_returns(&"WBTC".to_string()),
-        );
-        let endpoint = mocked_provider(&asserter);
-
-        for mut profile in [ProfileAssets::default(), ProfileAssets::default()] {
-            let asset = lookup_erc20(&registered, endpoint.as_ref(), MAINNET, TOKEN)
-                .await
-                .unwrap();
-            opt_in(&mut registered, &mut profile, MAINNET, asset.clone());
-            assert_eq!((asset.symbol.as_str(), asset.decimals), ("WBTC", 8));
-        }
-    }
-
-    #[tokio::test]
-    async fn an_undecodable_symbol_registers_as_unknown() {
-        let asserter = Asserter::new();
-        respond(&asserter, &Erc20::decimalsCall::abi_encode_returns(&18));
-        respond(&asserter, B256::left_padding_from(b"MKR").as_slice());
-        let endpoint = mocked_provider(&asserter);
-
-        let asset = lookup_erc20(&[], endpoint.as_ref(), MAINNET, TOKEN)
-            .await
-            .unwrap();
-
-        assert_eq!(asset.symbol, UNKNOWN_SYMBOL);
-    }
-
-    #[tokio::test]
-    async fn a_failed_symbol_read_is_a_network_error() {
-        let asserter = Asserter::new();
-        respond(&asserter, &Erc20::decimalsCall::abi_encode_returns(&18));
-        asserter.push_failure_msg("unavailable");
-        let endpoint = mocked_provider(&asserter);
-
-        let result = lookup_erc20(&[], endpoint.as_ref(), MAINNET, TOKEN).await;
-
-        assert!(matches!(result, Err(AssetError::Network(_))));
-    }
-
-    #[tokio::test]
-    async fn an_address_without_displayable_decimals_is_refused() {
-        for reply in [vec![], Erc20::decimalsCall::abi_encode_returns(&78)] {
-            let asserter = Asserter::new();
-            respond(&asserter, &reply);
-            let endpoint = mocked_provider(&asserter);
-
-            let result = lookup_erc20(&[], endpoint.as_ref(), MAINNET, TOKEN).await;
-
-            assert!(matches!(result, Err(AssetError::NoDecimals(TOKEN))));
+            assert_eq!(parse_amount(amount, decimals), expected.map(U256::from));
         }
     }
 
     #[test]
-    fn a_profile_reads_the_defaults_then_its_opt_ins_each_once() {
-        let registered = [Erc20Asset::known(TOKEN, "EXTRA", 8)];
-        let profile = ProfileAssets {
-            opted_in: vec![usdc(), TOKEN],
-            opted_out: Vec::new(),
-        };
-
-        let symbols: Vec<String> = profile_erc20s(&registered, &profile, MAINNET)
-            .unwrap()
-            .into_iter()
-            .map(|asset| asset.symbol)
-            .collect();
-
-        assert_eq!(symbols, ["USDC", "USDT", "DAI", "WBTC", "WETH", "EXTRA"]);
-    }
-
-    #[test]
-    fn opting_out_of_a_default_hides_it_until_it_is_opted_back_in() {
-        let (mut registered, mut profile) = (Vec::new(), ProfileAssets::default());
-        let dai = default_erc20s(MAINNET)
-            .into_iter()
-            .find(|asset| asset.symbol == "DAI")
-            .unwrap();
-
-        opt_out(&registered, &mut profile, MAINNET, dai.address).unwrap();
-        let hidden: Vec<String> = profile_erc20s(&registered, &profile, MAINNET)
-            .unwrap()
-            .into_iter()
-            .map(|asset| asset.symbol)
-            .collect();
-        assert!(!hidden.iter().any(|symbol| symbol == "DAI"));
-        assert_eq!(profile.opted_out, vec![dai.address]);
-
-        opt_in(&mut registered, &mut profile, MAINNET, dai);
-        let shown: Vec<String> = profile_erc20s(&registered, &profile, MAINNET)
-            .unwrap()
-            .into_iter()
-            .map(|asset| asset.symbol)
-            .collect();
-        assert!(shown.iter().any(|symbol| symbol == "DAI"));
-        assert!(profile.opted_out.is_empty());
-    }
-
-    #[test]
-    fn opting_out_of_an_extra_token_removes_it_from_opted_in() {
-        let registered = [Erc20Asset::known(TOKEN, "EXTRA", 8)];
-        let mut profile = ProfileAssets {
-            opted_in: vec![TOKEN],
-            opted_out: Vec::new(),
-        };
-
-        opt_out(&registered, &mut profile, MAINNET, TOKEN).unwrap();
-
-        assert_eq!(profile, ProfileAssets::default());
-        let symbols: Vec<String> = profile_erc20s(&registered, &profile, MAINNET)
-            .unwrap()
-            .into_iter()
-            .map(|asset| asset.symbol)
-            .collect();
-        assert!(!symbols.iter().any(|symbol| symbol == "EXTRA"));
-    }
-
-    #[test]
-    fn opting_out_of_an_untracked_token_is_refused() {
-        let result = opt_out(&[], &mut ProfileAssets::default(), MAINNET, TOKEN);
-        assert!(matches!(result, Err(AssetError::NotTracked(TOKEN))));
+    fn test_format_amount() {
+        let cases = [
+            (1, 0, "1"),
+            (15, 1, "1.5"),
+            (150, 2, "1.5"),
+            (100, 2, "1"),
+            (100, 0, "100"),
+            (0, 0, "0"),
+            (0, 18, "0"),
+            (1, 1, "0.1"),
+            (1, 2, "0.01"),
+            (1, 3, "0.001"),
+        ];
+        for (amount, decimals, expected) in cases {
+            assert_eq!(
+                format_amount(U256::from(amount), decimals).unwrap(),
+                expected
+            );
+        }
     }
 }

@@ -1,0 +1,15 @@
+[package]
+name = "edw-erc20"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+alloy-primitives.workspace = true
+alloy-rpc-types-eth.workspace = true
+alloy-sol-types = { workspace = true }
+edw-network.workspace = true
+edw-primitives.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

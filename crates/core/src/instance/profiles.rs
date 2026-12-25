@@ -4,7 +4,7 @@ use zeroize::Zeroizing;
 
 use super::{Instance, InstanceError, keys};
 use crate::{
-    asset::{self, Erc20Asset},
+    asset::{self},
     derived_address::DerivedAddress,
     external_signer::{ExternalSigner, ExternalSignerRecord},
     keyring::Keyring,
