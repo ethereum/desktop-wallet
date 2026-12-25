@@ -1,25 +1,25 @@
-use std::sync::Arc;
+use std::time::Duration;
 
-use alloy_primitives::Address;
+use alloy_primitives::{Address, TxHash, U256};
 use anyhow::Context;
 use clap::Args;
 use edw_core::{
-    bundler::Url,
     external_signer::{ExternalSignerDevice, ExternalSignerRecord, SeedDevice},
     instance::Instance,
     mnemonic::Mnemonic,
     profile::ProfileRecord,
+    vault::DerivedAddress,
 };
-use edw_signer::EcdsaSigner;
-use edw_signer_private_key::PrivateKeySigner;
+use edw_executor::{Executor, ExecutorError, Prepared};
 use zeroize::Zeroizing;
 
 use crate::{failure, input::Input};
 
-pub struct Account {
-    pub index: u32,
-    pub address: Address,
-    pub signer: Arc<dyn EcdsaSigner>,
+const INCLUSION_TIMEOUT: Duration = Duration::from_mins(2);
+
+pub struct Included {
+    pub transaction: TxHash,
+    pub fee: U256,
 }
 
 #[derive(Args, Debug)]
@@ -78,13 +78,10 @@ pub fn account_at(
     mnemonic: &Mnemonic,
     profile_index: u32,
     index: u32,
-) -> Result<Account, anyhow::Error> {
-    let key = mnemonic.standard_address_key(index, profile_index)?;
-    let signer = PrivateKeySigner::from_signing_key(key);
-    Ok(Account {
+) -> Result<DerivedAddress, anyhow::Error> {
+    Ok(DerivedAddress {
+        address: mnemonic.standard_address(index, profile_index)?,
         index,
-        address: signer.address(),
-        signer: Arc::new(signer),
     })
 }
 
@@ -92,7 +89,7 @@ pub fn account_by_address(
     mnemonic: &Mnemonic,
     profile_index: u32,
     address: &str,
-) -> Result<Account, anyhow::Error> {
+) -> Result<DerivedAddress, anyhow::Error> {
     let address = parse_address(address)?;
     for index in 0..1000 {
         let account = account_at(mnemonic, profile_index, index)?;
@@ -122,10 +119,29 @@ pub fn declined() {
     eprintln!("Not broadcast.");
 }
 
-pub fn first_bundler(urls: &[Url]) -> Result<String, anyhow::Error> {
-    urls.first()
-        .map(ToString::to_string)
-        .context("no bundler configured; add one with `edw network bundler add --url <url>`")
+/// Signs and sends `prepared`, then waits until it is included.
+pub async fn send(executor: &dyn Executor, prepared: Prepared) -> Result<Included, anyhow::Error> {
+    let id = match executor.execute(prepared).await {
+        Ok(id) => id,
+        Err(ExecutorError::Rejected) => {
+            anyhow::bail!("rejected on the hardware wallet; nothing was broadcast")
+        }
+        Err(error) => return Err(error.into()),
+    };
+
+    let receipt = executor
+        .await_call(id, INCLUSION_TIMEOUT)
+        .await
+        .with_context(|| format!("transaction {} was sent and may still be mined", id.0))?;
+
+    if !receipt.status {
+        anyhow::bail!("transaction {} reverted", receipt.transaction_hash);
+    }
+
+    Ok(Included {
+        transaction: receipt.transaction_hash,
+        fee: U256::from(receipt.gas_used) * U256::from(receipt.gas_price),
+    })
 }
 
 pub fn shaped_like_address(selector: &str) -> bool {

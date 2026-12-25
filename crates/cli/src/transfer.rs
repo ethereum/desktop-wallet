@@ -1,13 +1,11 @@
-use std::{fmt, sync::Arc, time::Duration};
+use std::{fmt, sync::Arc};
 
 use alloy_primitives::{Address, U256};
-use anyhow::Context;
 use clap::Args;
 use edw_core::{
     asset::{
         Erc20Asset, NATIVE_DECIMALS, format_amount, format_eth, parse_amount, simulate_transfer,
     },
-    broadcast::submit_user_operation,
     external_signer::ExternalSignerRecord,
     instance::Instance,
     profile::ProfileRecord,
@@ -18,7 +16,6 @@ use edw_core::{
     stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
     vault::DerivedAddress,
 };
-use edw_executor::ExecutorError;
 use edw_network::NetworkEndpoint;
 use edw_primitives::{AssetId, Call, NetworkId};
 use edw_vault::Vault;
@@ -34,12 +31,9 @@ use crate::{
     report::Report,
     spend::{
         Consent, account_at, account_by_address, confirm, connect_seed_device, declined,
-        ensure_phrase, first_bundler, mnemonic, parse_address,
+        ensure_phrase, mnemonic, parse_address, send,
     },
 };
-
-/// How long to wait for a sent transfer to be mined.
-const INCLUSION_TIMEOUT: Duration = Duration::from_mins(2);
 
 #[derive(Args, Debug)]
 pub struct TransferArgs {
@@ -60,7 +54,7 @@ pub struct TransferArgs {
     asset: Option<String>,
     #[command(flatten)]
     profile: ProfileArg,
-    /// Print the call and its fee estimate, then stop without sending.
+    /// Print the calls and their fee estimate, then stop without sending.
     #[arg(long)]
     dry_run: bool,
     #[command(flatten)]
@@ -77,11 +71,9 @@ struct TransferReport {
     amount: String,
     asset: String,
     token: Option<String>,
-    unsigned: Option<UnsignedLines>,
+    unsigned: Option<Vec<UnsignedLines>>,
     fee: Option<String>,
     max_fee: Option<String>,
-    bundler: Option<String>,
-    user_operation: Option<String>,
     transaction: Option<String>,
 }
 
@@ -132,7 +124,7 @@ impl fmt::Display for TransferReport {
         if let Some(token) = &self.token {
             writeln!(f, "token {token}")?;
         }
-        if let Some(unsigned) = &self.unsigned {
+        for unsigned in self.unsigned.iter().flatten() {
             writeln!(f, "target {}", unsigned.target)?;
             writeln!(f, "value {} ETH", unsigned.value)?;
             writeln!(f, "data {}", unsigned.data)?;
@@ -141,12 +133,6 @@ impl fmt::Display for TransferReport {
             writeln!(f, "fee {fee} ETH")?;
         } else if let Some(max_fee) = &self.max_fee {
             writeln!(f, "max fee {max_fee} ETH")?;
-        }
-        if let Some(bundler) = &self.bundler {
-            writeln!(f, "bundler {bundler}")?;
-        }
-        if let Some(user_operation) = &self.user_operation {
-            writeln!(f, "user operation {user_operation}")?;
         }
         if let Some(transaction) = &self.transaction {
             writeln!(f, "transaction {transaction}")?;
@@ -204,8 +190,6 @@ impl Plan<'_> {
             unsigned: None,
             fee: None,
             max_fee: None,
-            bundler: None,
-            user_operation: None,
             transaction: None,
         }
     }
@@ -324,15 +308,11 @@ async fn source(
     let profile_index = plan.profile.profile_index;
     let Some(external) = external else {
         let phrase = mnemonic(plan.instance, plan.profile).await?;
-        let account = if let Ok(index) = from.parse::<u32>() {
-            account_at(&phrase, profile_index, index)?
+        return if let Ok(index) = from.parse::<u32>() {
+            account_at(&phrase, profile_index, index)
         } else {
-            account_by_address(&phrase, profile_index, from)?
+            account_by_address(&phrase, profile_index, from)
         };
-        return Ok(DerivedAddress {
-            address: account.address,
-            index: account.index,
-        });
     };
     let stored = plan.instance.stored_address_accounts(plan.profile).await?;
     let (index, address) = if let Ok(index) = from.parse::<u32>() {
@@ -482,23 +462,22 @@ async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), an
             format_eth(call.value - balance)
         );
     }
-    if let Some(announce_call) = &plan.announce_call {
-        return from_account_batched(plan, index, address, &[announce_call.clone(), call]).await;
-    }
+    let transfer_value = call.value;
+    let calls: Vec<Call> = plan.announce_call.iter().cloned().chain([call]).collect();
     let executor = plan
         .instance
         .executor_for(plan.profile, &account, &plan.endpoint)
         .await?;
-    let prepared = executor.prepare(std::slice::from_ref(&call)).await?;
+    let prepared = executor.prepare(&calls).await?;
     let max_fee = prepared.fee.max;
-    let needed = call.value + max_fee;
+    let needed = transfer_value + max_fee;
     if balance < needed {
         anyhow::bail!(
             "{} holds {} ETH, but this transfer needs up to {} ETH: {} ETH sent plus up to {} ETH of gas; add {} ETH",
             address,
             format_eth(balance),
             format_eth(needed),
-            format_eth(call.value),
+            format_eth(transfer_value),
             format_eth(max_fee),
             format_eth(needed - balance)
         );
@@ -506,12 +485,19 @@ async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), an
 
     let mut report = plan.report(address.to_string(), Some(index));
     if plan.args.dry_run {
-        report.unsigned = Some(unsigned(&call));
+        report.unsigned = Some(calls.iter().map(unsigned).collect());
         report.max_fee = Some(format_eth(max_fee));
         return report.emit(plan.global.mode());
     }
+    let (recipient, announces) = match plan.announce_call {
+        Some(_) => (
+            "new stealth address ",
+            "\nThe same transaction announces it.",
+        ),
+        None => ("", ""),
+    };
     let summary = format!(
-        "Transfer {} {} from {} ({}) to {}.\nGas, up to {} ETH, is paid by that same account.\nIt installs the 7702 delegation if missing.",
+        "Transfer {} {} from {} ({}) to {recipient}{}.{announces}\nGas, up to {} ETH, is paid by that same account.\nIt installs the 7702 delegation if missing.",
         plan.asset.format(plan.amount),
         plan.asset.symbol(),
         index,
@@ -523,66 +509,9 @@ async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), an
         declined();
         return Ok(());
     }
-    let id = match executor.execute(prepared).await {
-        Ok(id) => id,
-        Err(ExecutorError::Rejected) => {
-            anyhow::bail!("rejected on the hardware wallet; nothing was broadcast")
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let receipt = executor
-        .await_call(id, INCLUSION_TIMEOUT)
-        .await
-        .with_context(|| format!("transaction {} was sent and may still be mined", id.0))?;
-    if !receipt.status {
-        anyhow::bail!("transaction {} reverted", receipt.transaction_hash);
-    }
-    let fee = U256::from(receipt.gas_used) * U256::from(receipt.gas_price);
-    report.fee = Some(format_eth(fee));
-    report.transaction = Some(receipt.transaction_hash.to_string());
-    report.emit(plan.global.mode())
-}
-
-/// Sends `calls`, which announce the new stealth address `plan.to` and pay it, as one user
-/// operation from `address`.
-async fn from_account_batched(
-    plan: &Plan<'_>,
-    index: u32,
-    address: Address,
-    calls: &[Call],
-) -> Result<(), anyhow::Error> {
-    let bundler_urls = plan.instance.bundler_urls().await?;
-    let bundler = first_bundler(&bundler_urls)?;
-    let mut report = plan.report(address.to_string(), Some(index));
-    report.bundler = Some(bundler.clone());
-    if plan.args.dry_run {
-        return report.emit(plan.global.mode());
-    }
-    let summary = format!(
-        "Transfer {} {} from {} ({}) to new stealth address {}.\nOne user operation announces and pays it.\nIt installs the 7702 delegation if missing.\nBundler {}.",
-        plan.asset.format(plan.amount),
-        plan.asset.symbol(),
-        index,
-        address,
-        plan.to,
-        bundler,
-    );
-    if !confirm(plan.input, &plan.args.consent, &summary)? {
-        declined();
-        return Ok(());
-    }
-    let phrase = mnemonic(plan.instance, plan.profile).await?;
-    let signer = account_at(&phrase, plan.profile.profile_index, index)?.signer;
-    let submitted = submit_user_operation(
-        plan.endpoint.as_ref(),
-        signer.as_ref(),
-        calls,
-        &bundler_urls,
-    )
-    .await?;
-    report.bundler = submitted.bundler.or(Some(bundler));
-    report.user_operation = Some(submitted.hash);
-    report.transaction = Some(submitted.transaction);
+    let included = send(executor.as_ref(), prepared).await?;
+    report.fee = Some(format_eth(included.fee));
+    report.transaction = Some(included.transaction.to_string());
     report.emit(plan.global.mode())
 }
 

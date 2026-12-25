@@ -12,8 +12,6 @@ edw-core = { workspace = true }
 edw-executor = { workspace = true }
 edw-network = { workspace = true }
 edw-primitives = { workspace = true }
-edw-signer = { workspace = true }
-edw-signer-private-key = { workspace = true }
 edw-store = { workspace = true }
 edw-vault = { workspace = true }
 edw-vault-address = { workspace = true }

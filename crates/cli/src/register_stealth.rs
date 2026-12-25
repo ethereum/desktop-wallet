@@ -3,7 +3,6 @@ use std::fmt;
 use clap::Args;
 use edw_core::{
     asset::format_eth,
-    broadcast::{prepare_call, submit_prepared},
     stealth::{deployment, register_keys_call},
 };
 use serde::Serialize;
@@ -12,7 +11,9 @@ use crate::{
     GlobalArgs, failure,
     profile::ProfileArg,
     report::Report,
-    spend::{Consent, account_at, account_by_address, confirm, declined, ensure_phrase, mnemonic},
+    spend::{
+        Consent, account_at, account_by_address, confirm, declined, ensure_phrase, mnemonic, send,
+    },
 };
 
 #[derive(Args, Debug)]
@@ -98,15 +99,15 @@ pub async fn run(global: &GlobalArgs, args: &RegisterStealthArgs) -> Result<(), 
     let meta_address = phrase.stealth_meta_address_scheme_3(profile.profile_index)?;
     let register_keys_call = register_keys_call(&deployment, &meta_address);
     let endpoint = instance.rpc().await?;
-    let prepared_transaction =
-        prepare_call(endpoint.as_ref(), account.address, &register_keys_call).await?;
+    let executor = instance.executor_for(&profile, &account, &endpoint).await?;
+    let prepared = executor.prepare(&[register_keys_call]).await?;
 
     let mut report = RegisterStealthReport {
         dry_run: args.dry_run,
         from: account.address.to_string(),
         from_index: account.index,
         registry: deployment.registry.to_string(),
-        max_fee: format_eth(prepared_transaction.max_fee()),
+        max_fee: format_eth(prepared.fee.max),
         fee: None,
         transaction: None,
     };
@@ -114,15 +115,15 @@ pub async fn run(global: &GlobalArgs, args: &RegisterStealthArgs) -> Result<(), 
         return report.emit(global.mode());
     }
     let summary = format!(
-        "Register this profile's stealth meta address against {} ({}).\nThe registration is public.",
+        "Register this profile's stealth meta address against {} ({}).\nThe registration is public.\nIt installs the 7702 delegation if missing.",
         account.index, account.address
     );
     if !confirm(input, &args.consent, &summary)? {
         declined();
         return Ok(());
     }
-    let included = submit_prepared(endpoint.as_ref(), account.signer, prepared_transaction).await?;
+    let included = send(executor.as_ref(), prepared).await?;
     report.fee = Some(format_eth(included.fee));
-    report.transaction = Some(included.hash.to_string());
+    report.transaction = Some(included.transaction.to_string());
     report.emit(global.mode())
 }
