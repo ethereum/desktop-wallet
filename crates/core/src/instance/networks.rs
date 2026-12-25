@@ -121,3 +121,42 @@ impl Instance {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloy_transport::mock::Asserter;
+    use edw_network::test_support::mocked_provider;
+    use edw_primitives::NetworkId;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn mainnet_instance_defaults_to_publicnode() {
+        let instance = Instance::in_memory(NetworkId(1)).await;
+        instance.install_default_rpc_config().await.unwrap();
+
+        let (_, active) = instance.active_rpc_config().await.unwrap().unwrap();
+        assert_eq!(active.name, "publicnode");
+    }
+
+    #[tokio::test]
+    async fn local_instance_has_no_default_rpc_config() {
+        let instance = Instance::in_memory(NetworkId(1337)).await;
+        instance.install_default_rpc_config().await.unwrap();
+
+        assert!(instance.rpc_configs().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn activating_an_rpc_config_drops_connected() {
+        let mut instance = Instance::in_memory(NetworkId(1))
+            .await
+            .with_endpoint(mocked_provider(&Asserter::new()));
+        instance.install_default_rpc_config().await.unwrap();
+        let (id, _) = instance.active_rpc_config().await.unwrap().unwrap();
+
+        instance.activate_rpc_config(id).await.unwrap();
+
+        assert!(instance.endpoint.get().is_none());
+    }
+}
