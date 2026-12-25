@@ -5,9 +5,8 @@ edition = "2024"
 
 [dependencies]
 alloy-primitives = { workspace = true, features = ["serde"] }
-alloy-rpc-types-eth.workspace = true
-alloy-sol-types.workspace = true
 async-trait.workspace = true
+edw-erc20.workspace = true
 edw-network.workspace = true
 edw-primitives.workspace = true
 edw-vault.workspace = true
@@ -19,6 +18,8 @@ thiserror.workspace = true
 [dev-dependencies]
 alloy-network.workspace = true
 alloy-provider.workspace = true
+alloy-rpc-types-eth.workspace = true
+alloy-sol-types.workspace = true
 alloy-transport.workspace = true
 edw-network = { workspace = true, features = ["test-support"] }
 kohaku-fork-kit.workspace = true

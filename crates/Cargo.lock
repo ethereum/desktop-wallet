@@ -2786,10 +2786,9 @@ name = "edw-vault-address"
 version = "0.0.1"
 dependencies = [
  "alloy-primitives",
- "alloy-rpc-types-eth",
- "alloy-sol-types",
  "alloy-transport",
  "async-trait",
+ "edw-erc20",
  "edw-network",
  "edw-primitives",
  "edw-vault",
@@ -2808,6 +2807,7 @@ dependencies = [
  "alloy-sol-types",
  "alloy-transport",
  "async-trait",
+ "edw-erc20",
  "edw-network",
  "edw-primitives",
  "edw-vault",

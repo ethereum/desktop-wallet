@@ -3,8 +3,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use alloy_primitives::{Address, U256};
-use alloy_rpc_types_eth::TransactionRequest;
-use alloy_sol_types::{SolCall, sol};
+use edw_erc20::{Erc20, Erc20Error};
 use edw_network::{NetworkEndpoint, NetworkEndpointError};
 use edw_primitives::AssetId;
 use edw_vault::{Vault, VaultError, Visibility};
@@ -18,12 +17,6 @@ use kohaku_stealth::{
 use serde::{Deserialize, Serialize};
 
 pub const BLOCKS_PER_SCAN: u64 = 50_000;
-
-sol!(
-    contract Erc20 {
-        function balanceOf(address) external view returns (uint256);
-    }
-);
 
 pub struct StealthVault {
     account: Account,
@@ -48,6 +41,8 @@ pub enum StealthVaultError {
     Fetch(#[from] FetchError),
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
+    #[error(transparent)]
+    Erc20(#[from] Erc20Error),
     #[error("{0} returned no valid balance")]
     NoBalance(Address),
 }
@@ -124,17 +119,13 @@ impl StealthVault {
         stealth_address: Address,
         token: Address,
     ) -> Result<U256, StealthVaultError> {
-        let call = Erc20::balanceOfCall::new((stealth_address,));
-        let data = self
-            .provider
-            .call(
-                TransactionRequest::default()
-                    .to(token)
-                    .input(call.abi_encode().into()),
-            )
-            .await?;
-        Erc20::balanceOfCall::abi_decode_returns(&data)
-            .map_err(|_| StealthVaultError::NoBalance(token))
+        let balance = Erc20::new(&*self.provider, token)
+            .balance_of(stealth_address)
+            .await;
+        match balance {
+            Err(Erc20Error::AbiError(_)) => Err(StealthVaultError::NoBalance(token)),
+            balance => Ok(balance?),
+        }
     }
 }
 
@@ -173,7 +164,7 @@ impl From<StealthVaultError> for VaultError {
 mod tests {
     use alloy_primitives::{B256, Bytes, Log as PrimitiveLog};
     use alloy_rpc_types_eth::Log;
-    use alloy_sol_types::SolEvent;
+    use alloy_sol_types::{SolEvent, sol};
     use alloy_transport::mock::Asserter;
     use edw_network::test_support::mocked_provider;
     use kohaku_stealth::scheme3::{Announcement as StealthAnnouncement, SchemeId3, StealthScheme};
