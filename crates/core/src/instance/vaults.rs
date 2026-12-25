@@ -168,7 +168,7 @@ impl Instance {
 
     /// Builds `profile`'s stealth vault, or `None` where the network has no stealth deployment.
     ///
-    /// Without a `record`, the vault starts scanning from the deployment block.
+    /// If `record` is None, creates a new stealth vault for the chain's stealth contract deployment.
     async fn build_stealth_vault(
         &self,
         profile: &ProfileRecord,
