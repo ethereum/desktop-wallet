@@ -1,10 +1,7 @@
-use alloy_primitives::Address;
-use edw_network::NetworkEndpoint;
 use zeroize::Zeroizing;
 
 use super::{Instance, InstanceError, keys};
 use crate::{
-    asset::{self},
     derived_address::DerivedAddress,
     external_signer::{ExternalSigner, ExternalSignerRecord},
     keyring::Keyring,
@@ -20,69 +17,6 @@ impl Instance {
     /// The profile `selector` names, as `mnemonic/profile` or a unique name.
     pub async fn profile(&self, selector: &str) -> Result<ProfileRecord, InstanceError> {
         Ok(self.profile_index().await?.find(selector)?)
-    }
-
-    /// The ERC-20s `profile` reads: the network's defaults, minus opt-outs, then its opt-ins.
-    pub async fn profile_erc20s(
-        &self,
-        profile: &ProfileRecord,
-    ) -> Result<Vec<Erc20Asset>, InstanceError> {
-        let mut tx = self.store.begin_read().await?;
-        let registered = tx.get(&keys::ERC20S).await?.unwrap_or_default();
-        let assets = tx
-            .get(&keys::profile_assets(profile))
-            .await?
-            .unwrap_or_default();
-        Ok(asset::profile_erc20s(
-            &registered,
-            &assets,
-            self.network.id,
-        )?)
-    }
-
-    /// Opts `profile` into the ERC-20 at `address`, clearing an opt-out when `address` is a default.
-    pub async fn opt_in_erc20(
-        &self,
-        profile: &ProfileRecord,
-        endpoint: &dyn NetworkEndpoint,
-        address: Address,
-    ) -> Result<Erc20Asset, InstanceError> {
-        let registered = self
-            .store
-            .begin_read()
-            .await?
-            .get(&keys::ERC20S)
-            .await?
-            .unwrap_or_default();
-        let asset = asset::lookup_erc20(&registered, endpoint, self.network.id, address).await?;
-
-        let assets_key = keys::profile_assets(profile);
-        let mut tx = self.store.begin_write().await?;
-        let mut registered = tx.get(&keys::ERC20S).await?.unwrap_or_default();
-        let mut assets = tx.get(&assets_key).await?.unwrap_or_default();
-        asset::opt_in(&mut registered, &mut assets, self.network.id, asset.clone());
-        tx.set(&keys::ERC20S, &registered)?;
-        tx.set(&assets_key, &assets)?;
-        tx.commit().await?;
-        Ok(asset)
-    }
-
-    /// Stops `profile` tracking the ERC-20 at `address`.
-    ///
-    /// A default is recorded in `opted_out`. Any other tracked token is removed from `opted_in`.
-    pub async fn opt_out_erc20(
-        &self,
-        profile: &ProfileRecord,
-        address: Address,
-    ) -> Result<Erc20Asset, InstanceError> {
-        let assets_key = keys::profile_assets(profile);
-        let mut tx = self.store.begin_write().await?;
-        let registered = tx.get(&keys::ERC20S).await?.unwrap_or_default();
-        let mut assets = tx.get(&assets_key).await?.unwrap_or_default();
-        let asset = asset::opt_out(&registered, &mut assets, self.network.id, address)?;
-        tx.set(&assets_key, &assets)?;
-        tx.commit().await?;
-        Ok(asset)
     }
 
     /// The recovery phrase `profile` derives from.
