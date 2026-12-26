@@ -98,8 +98,7 @@ pub async fn run(global: &GlobalArgs, args: &RegisterStealthArgs) -> Result<(), 
     };
     let meta_address = phrase.stealth_meta_address_scheme_3(profile.profile_index)?;
     let register_keys_call = register_keys_call(&deployment, &meta_address);
-    let endpoint = instance.rpc().await?;
-    let executor = instance.executor_for(&profile, &account, &endpoint).await?;
+    let executor = instance.executor_for(&profile, &account).await?;
     let prepared = executor.prepare(&[register_keys_call]).await?;
 
     let mut report = RegisterStealthReport {

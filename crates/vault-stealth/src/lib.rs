@@ -32,7 +32,7 @@ pub struct StealthVault {
     scan: StealthScan,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StealthScan {
     pub stealth_addresses: BTreeSet<Address>,
     pub next_block: u64,
@@ -150,6 +150,16 @@ impl Vault for StealthVault {
             total = total.saturating_add(self.amount(*stealth_address, asset).await?);
         }
         Ok(total)
+    }
+}
+
+impl StealthScan {
+    #[must_use]
+    pub fn new(next_block: u64) -> Self {
+        Self {
+            stealth_addresses: BTreeSet::new(),
+            next_block,
+        }
     }
 }
 

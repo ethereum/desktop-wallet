@@ -4,13 +4,13 @@ use std::{
     path::PathBuf,
 };
 
-use alloy_primitives::Address;
 use anyhow::Context;
 use clap::Args;
 use edw_core::{
     instance::{Instance, InstanceError},
     mnemonic::MnemonicError,
     profile::ProfileRecord,
+    vault::AddressVaultRecord,
 };
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -20,8 +20,8 @@ use crate::{
     global_args::GlobalArgs,
     input::Input,
     profile::{
-        ProfileSummary, ScannedAddress, add_phrase_vaults, key_of, prompt_profile_name, scan,
-        selector_of,
+        ProfileSummary, ScannedAddress, first_address_vault, key_of, prompt_profile_name,
+        selector_of, try_scan,
     },
     report::Report,
     secret_file,
@@ -31,8 +31,7 @@ const PHRASE_MAX_BYTES: u64 = 4096;
 
 struct Imported {
     profile: ProfileRecord,
-    next_unused: Option<u32>,
-    added: Vec<(u32, Address)>,
+    added: Vec<AddressVaultRecord>,
 }
 
 #[derive(Args, Debug)]
@@ -53,18 +52,13 @@ pub struct ImportArgs {
 struct ImportReport {
     profile: ProfileSummary,
     addresses: Vec<ScannedAddress>,
-    next_unused: Option<u32>,
 }
 
 impl ImportArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
         let instance = global.open().await?;
         let input = global.input();
-        let Imported {
-            profile,
-            next_unused,
-            added,
-        } = match self.import_phrase(&instance, input).await {
+        let Imported { profile, added } = match self.import_phrase(&instance, input).await {
             Ok(imported) => imported,
             Err(error) => {
                 return Err(stored_seed_hint(
@@ -77,7 +71,6 @@ impl ImportArgs {
         ImportReport {
             profile: ProfileSummary::new(&profile),
             addresses: added.into_iter().map(ScannedAddress::from).collect(),
-            next_unused,
         }
         .emit(global.mode())
     }
@@ -91,13 +84,12 @@ impl ImportArgs {
         eprintln!("Recovery phrase entered; importing profile...");
         let name = prompt_profile_name(self.name.clone(), input)?;
         let (_, profile) = instance.import_profile(phrase, self.index, name).await?;
-        let scan = scan(instance, &profile).await;
-        let added = add_phrase_vaults(instance, &profile, scan.as_ref()).await?;
-        Ok(Imported {
-            profile,
-            next_unused: scan.map(|scan| scan.next_unused),
-            added,
-        })
+        let vaults = match try_scan(instance, &profile).await {
+            Some(proposed) if !proposed.is_empty() => proposed,
+            _ => first_address_vault(instance, &profile).await?,
+        };
+        let added = instance.add_address_vaults(&profile, vaults).await?;
+        Ok(Imported { profile, added })
     }
 
     fn phrase(&self, input: Input) -> Result<Zeroizing<String>, anyhow::Error> {
@@ -140,9 +132,6 @@ impl fmt::Display for ImportReport {
                 .map(|scanned| format!("{}: {}", scanned.index, scanned.address))
                 .collect();
             write!(f, "\nimporting addresses {}", addresses.join(" "))?;
-        }
-        if let Some(next_unused) = self.next_unused {
-            write!(f, "\nnext unused eoa index: {next_unused}")?;
         }
         Ok(())
     }

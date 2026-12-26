@@ -7,7 +7,7 @@ use crate::{
     asset::{self, Erc20Asset},
     external_signer::{ExternalSigner, ExternalSignerRecord},
     keyring::Keyring,
-    mnemonic::{Mnemonic, MnemonicRecord, scan::EoaScan},
+    mnemonic::{Mnemonic, MnemonicRecord},
     profile::{ProfileIndex, ProfileRecord},
 };
 
@@ -196,19 +196,6 @@ impl Instance {
         Ok(profile)
     }
 
-    /// Scans `profile`'s standard EOAs on `endpoint` for on-chain use.
-    pub async fn scan_profile(
-        &self,
-        profile: &ProfileRecord,
-        endpoint: &dyn NetworkEndpoint,
-    ) -> Result<EoaScan, InstanceError> {
-        Ok(self
-            .mnemonic(profile)
-            .await?
-            .scan_standard_eoas(profile.profile_index, endpoint)
-            .await?)
-    }
-
     /// `profile`'s standard address at `m/44'/60'/x'/0/index`, derived from its recovery phrase.
     ///
     /// # Errors
@@ -224,7 +211,10 @@ impl Instance {
             .standard_address(index, profile.profile_index)?)
     }
 
-    async fn mnemonic(&self, profile: &ProfileRecord) -> Result<Mnemonic, InstanceError> {
+    pub(super) async fn mnemonic(
+        &self,
+        profile: &ProfileRecord,
+    ) -> Result<Mnemonic, InstanceError> {
         Ok(self
             .keyring()
             .await?
