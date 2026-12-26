@@ -407,6 +407,7 @@ dependencies = [
  "derive_more",
  "fixed-cache",
  "foldhash",
+ "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "indexmap 2.14.2",
  "itoa",
@@ -2727,6 +2728,31 @@ dependencies = [
  "alloy-signer",
  "async-trait",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "edw-signer-phone"
+version = "0.0.1"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-provider",
+ "alloy-signer",
+ "alloy-signer-local",
+ "async-trait",
+ "bip32",
+ "bip39",
+ "edw-executor",
+ "edw-executor-simple",
+ "edw-network",
+ "edw-primitives",
+ "edw-signer",
+ "edw-signer-protocol",
+ "kohaku-fork-kit",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

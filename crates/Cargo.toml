@@ -9,6 +9,7 @@ members = [
     "network", 
     "primitives", 
     "signer", 
+    "signer-phone",
     "signer-private-key", 
     "signer-protocol",
     "store", 
@@ -28,6 +29,7 @@ edw-executor-simple = { path = "executor-simple/" }
 edw-network = { path = "network/" }
 edw-primitives = { path = "primitives/" }
 edw-signer = {path = "signer/"}
+edw-signer-phone = { path = "signer-phone/" }
 edw-signer-private-key = { path = "signer-private-key/" }
 edw-signer-protocol = { path = "signer-protocol/" }
 edw-store = { path = "store/" }
