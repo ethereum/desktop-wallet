@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","version":1,"id":5,"method":"edw_signAuthorization","params":["0x9858effd232b4033e47d90003d41ec34ecaeda94",{"address":"0xe6cae83bde06e4c305530e199d7217f42808555b","chainId":"0x1","nonce":"0x0"}]}

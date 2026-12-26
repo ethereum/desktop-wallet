@@ -1,0 +1,21 @@
+[package]
+name = "edw-signer-protocol"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+alloy-consensus.workspace = true
+alloy-eips = { workspace = true, features = ["serde"] }
+alloy-primitives = { workspace = true, features = ["k256", "serde"] }
+bip32.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+alloy-signer.workspace = true
+alloy-signer-local.workspace = true
+bip39.workspace = true
+
+[lints]
+workspace = true
