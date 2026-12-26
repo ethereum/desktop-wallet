@@ -3,6 +3,7 @@ members = [
     "bin", 
     "core", 
     "cli", 
+    "erc20",
     "executor", 
     "executor-simple", 
     "network", 
@@ -20,6 +21,7 @@ resolver = "2"
 [workspace.dependencies]
 edw-core = { path = "core" }
 edw-cli = { path = "cli" }
+edw-erc20 = { path = "erc20" }
 edw-executor = {path = "executor/"}
 edw-executor-simple = { path = "executor-simple/" }
 edw-network = { path = "network/" }

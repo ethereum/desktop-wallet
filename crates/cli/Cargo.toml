@@ -9,6 +9,7 @@ clap = { version = "4.6.6", features = ["derive", "env"] }
 alloy-primitives = { workspace = true }
 clap-verbosity-flag = { workspace = true }
 edw-core = { workspace = true }
+edw-erc20 = { workspace = true }
 edw-executor = { workspace = true }
 edw-network = { workspace = true }
 edw-primitives = { workspace = true }

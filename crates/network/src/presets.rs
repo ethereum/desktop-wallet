@@ -40,15 +40,7 @@ impl NetworkPreset {
     }
 
     #[must_use]
-    pub fn network(self) -> Network {
-        let native_asset = match self {
-            Self::Mainnet => "eth",
-            Self::Sepolia => "sepEth",
-            Self::Local => "devEth",
-        };
-        Network {
-            id: self.network_id(),
-            native_asset: native_asset.to_string(),
-        }
+    pub const fn network(self) -> Network {
+        Network::new(self.network_id())
     }
 }

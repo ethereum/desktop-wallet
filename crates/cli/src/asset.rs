@@ -1,8 +1,8 @@
 use std::fmt;
 
-use alloy_primitives::Address;
 use clap::{Args, Subcommand};
-use edw_core::asset::{Erc20Asset, default_erc20s};
+use edw_core::asset::Asset;
+use edw_primitives::AssetId;
 use serde::Serialize;
 
 use crate::{
@@ -14,9 +14,9 @@ use crate::{
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Lists the ERC-20s a profile tracks.
+    /// Lists the assets a profile tracks.
     List(ListArgs),
-    /// Tracks an ERC-20, or tracks a network default again after `remove`.
+    /// Tracks an ERC-20.
     Add(AssetArgs),
     /// Stops tracking an ERC-20, which hides its public balance.
     Remove(AssetArgs),
@@ -30,29 +30,21 @@ pub struct ListArgs {
 
 #[derive(Args, Debug)]
 pub struct AssetArgs {
-    /// A symbol or the token's address. A token neither tracked nor a network default needs its
-    /// address.
+    /// A symbol or the token's address. A token this wallet has not seen needs its address.
     asset: String,
     #[command(flatten)]
     profile: ProfileArg,
 }
 
 #[derive(Serialize)]
-struct ListedAsset {
-    symbol: String,
-    address: String,
-}
-
-#[derive(Serialize)]
 struct ListReport {
-    assets: Vec<ListedAsset>,
+    assets: Vec<Asset>,
 }
 
 #[derive(Serialize)]
 struct ChangeReport {
     action: &'static str,
-    symbol: String,
-    address: String,
+    asset: Asset,
 }
 
 impl fmt::Display for ListReport {
@@ -64,7 +56,7 @@ impl fmt::Display for ListReport {
             if index > 0 {
                 writeln!(f)?;
             }
-            write!(f, "{} {}", asset.symbol, asset.address)?;
+            write!(f, "{asset}")?;
         }
         Ok(())
     }
@@ -77,7 +69,7 @@ impl Report for ListReport {
 
 impl fmt::Display for ChangeReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} {}", self.action, self.symbol, self.address)
+        write!(f, "{} {}", self.action, self.asset)
     }
 }
 
@@ -99,15 +91,8 @@ impl Command {
 async fn list(global: &GlobalArgs, args: &ListArgs) -> anyhow::Result<()> {
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, global.input()).await?;
-    let assets = instance.profile_erc20s(&profile).await?;
     ListReport {
-        assets: assets
-            .into_iter()
-            .map(|asset| ListedAsset {
-                symbol: asset.symbol,
-                address: asset.address.to_string(),
-            })
-            .collect(),
+        assets: instance.profile_assets(&profile).await?,
     }
     .emit(global.mode())
 }
@@ -115,30 +100,22 @@ async fn list(global: &GlobalArgs, args: &ListArgs) -> anyhow::Result<()> {
 async fn add(global: &GlobalArgs, args: &AssetArgs) -> anyhow::Result<()> {
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, global.input()).await?;
-    let known: Vec<Erc20Asset> = if shaped_like_address(&args.asset) {
-        Vec::new()
+    let id = if shaped_like_address(&args.asset) {
+        AssetId::erc20(instance.network().id.0, parse_address(&args.asset)?)
     } else {
-        instance
-            .profile_erc20s(&profile)
-            .await?
-            .into_iter()
-            .chain(default_erc20s(instance.network().id))
-            .collect()
+        find_asset(&args.asset, &instance.assets().await?)?
+            .ok_or_else(|| {
+                failure::usage(format!(
+                    "this wallet knows no asset called {}; pass its address",
+                    args.asset
+                ))
+            })?
+            .id()
     };
-    let address = address_of(&args.asset, &known)?.ok_or_else(|| {
-        failure::usage(format!(
-            "no tracked or default ERC-20 is called {}; pass its address",
-            args.asset
-        ))
-    })?;
-    let endpoint = instance.rpc().await?;
-    let asset = instance
-        .opt_in_erc20(&profile, endpoint.as_ref(), address)
-        .await?;
+    let asset = instance.track_asset(&profile, id).await?;
     ChangeReport {
         action: "tracking",
-        symbol: asset.symbol,
-        address: asset.address.to_string(),
+        asset,
     }
     .emit(global.mode())
 }
@@ -146,47 +123,53 @@ async fn add(global: &GlobalArgs, args: &AssetArgs) -> anyhow::Result<()> {
 async fn remove(global: &GlobalArgs, args: &AssetArgs) -> anyhow::Result<()> {
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, global.input()).await?;
-    let tracked = instance.profile_erc20s(&profile).await?;
-    let address = address_of(&args.asset, &tracked)?.ok_or_else(|| {
+    let tracked = instance.profile_assets(&profile).await?;
+    let asset = find_asset(&args.asset, &tracked)?.ok_or_else(|| {
         failure::usage(format!(
-            "no tracked ERC-20 is called {}; see `edw asset list`",
+            "{} is not an asset this profile tracks; see `edw asset list`",
             args.asset
         ))
     })?;
-    let asset = instance.opt_out_erc20(&profile, address).await?;
+    instance.untrack_asset(&profile, asset.id()).await?;
     ChangeReport {
         action: "stopped tracking",
-        symbol: asset.symbol,
-        address: asset.address.to_string(),
+        asset: asset.clone(),
     }
     .emit(global.mode())
 }
 
-/// The address `selector` names: parsed when shaped like an address, without consulting `known`,
-/// else the one token in `known` with that symbol, or `None` when there is no such token.
+/// The asset in `assets` that `selector` names, by address or by symbol, or `None` when there is
+/// no such asset.
+///
+/// The native asset's symbol always names the native asset, whatever a token calls itself.
 ///
 /// # Errors
 ///
 /// Fails on a malformed address, and when several tokens share the symbol.
-pub fn address_of(selector: &str, known: &[Erc20Asset]) -> anyhow::Result<Option<Address>> {
+pub fn find_asset<'a>(selector: &str, assets: &'a [Asset]) -> anyhow::Result<Option<&'a Asset>> {
     if shaped_like_address(selector) {
-        return parse_address(selector).map(Some);
+        let address = parse_address(selector)?;
+        return Ok(assets
+            .iter()
+            .find(|asset| asset.id().address() == Some(address)));
     }
-    let mut matches: Vec<Address> = known
+
+    let matches: Vec<&Asset> = assets
         .iter()
-        .filter(|asset| asset.symbol.eq_ignore_ascii_case(selector))
-        .map(|asset| asset.address)
+        .filter(|asset| asset.metadata().symbol.eq_ignore_ascii_case(selector))
         .collect();
-    matches.sort_unstable();
-    matches.dedup();
+    if let Some(native) = matches.iter().find(|asset| asset.id().address().is_none()) {
+        return Ok(Some(native));
+    }
     match matches.as_slice() {
-        [only] => Ok(Some(*only)),
         [] => Ok(None),
+        [only] => Ok(Some(only)),
         several => Err(failure::usage(format!(
             "several ERC-20s are called {selector}; pass one address: {}",
             several
                 .iter()
-                .map(ToString::to_string)
+                .filter_map(|asset| asset.id().address())
+                .map(|address| address.to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         ))),
@@ -195,35 +178,35 @@ pub fn address_of(selector: &str, known: &[Erc20Asset]) -> anyhow::Result<Option
 
 #[cfg(test)]
 mod tests {
+    use alloy_primitives::Address;
+    use edw_primitives::AssetMetadata;
+
     use super::*;
 
-    fn token(byte: u8, symbol: &str) -> Erc20Asset {
-        Erc20Asset {
-            address: Address::repeat_byte(byte),
-            symbol: symbol.to_string(),
-            decimals: 18,
-        }
+    fn token(byte: u8, symbol: &str) -> Asset {
+        Asset::new(
+            AssetId::erc20(1, Address::repeat_byte(byte)),
+            AssetMetadata::new(symbol.to_string(), symbol.to_string(), 18),
+        )
     }
 
     #[test]
     fn a_symbol_resolves_only_when_it_names_one_token() {
-        let known = [
+        let assets = [
             token(1, "DAI"),
             token(2, "USDC"),
-            token(1, "DAI"),
             token(3, "FOO"),
             token(4, "FOO"),
         ];
-        assert_eq!(
-            address_of("dai", &known).ok(),
-            Some(Some(Address::repeat_byte(1)))
-        );
-        assert_eq!(address_of("BAR", &known).ok(), Some(None));
-        let unknown = Address::repeat_byte(9);
-        assert_eq!(
-            address_of(&unknown.to_string(), &known).ok(),
-            Some(Some(unknown))
-        );
-        assert!(address_of("FOO", &known).is_err());
+        assert_eq!(find_asset("dai", &assets).unwrap(), Some(&assets[0]));
+        assert_eq!(find_asset("BAR", &assets).unwrap(), None);
+        assert!(find_asset("FOO", &assets).is_err());
+    }
+
+    #[test]
+    fn a_token_cannot_take_the_native_symbol() {
+        let native = Asset::new(AssetId::native(1), AssetMetadata::new("Ether", "ETH", 18));
+        let assets = [token(1, "ETH"), native];
+        assert_eq!(find_asset("eth", &assets).unwrap(), Some(&assets[1]));
     }
 }

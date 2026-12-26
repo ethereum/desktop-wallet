@@ -6,8 +6,7 @@ edition = "2024"
 [dependencies]
 alloy-primitives.workspace = true
 async-trait.workspace = true
-alloy-rpc-types-eth.workspace = true
-alloy-sol-types.workspace = true
+edw-erc20.workspace = true
 edw-network.workspace = true
 edw-primitives.workspace = true
 edw-vault.workspace = true

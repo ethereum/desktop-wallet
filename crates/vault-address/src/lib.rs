@@ -3,18 +3,10 @@
 use std::sync::Arc;
 
 use alloy_primitives::{Address, Bytes, U256};
-use alloy_rpc_types_eth::TransactionRequest;
-use alloy_sol_types::{SolCall, sol};
+use edw_erc20::{Erc20, Erc20Error};
 use edw_network::{NetworkEndpoint, NetworkEndpointError};
 use edw_primitives::{AssetId, Call};
 use edw_vault::{Vault, VaultError, Visibility};
-
-sol!(
-    contract Erc20 {
-        function balanceOf(address) external view returns (uint256);
-        function transfer(address to, uint256 amount) external returns (bool);
-    }
-);
 
 /// A view-only [`Vault`] for an Ethereum address.
 pub struct AddressVault {
@@ -28,6 +20,8 @@ pub enum AddressVaultError {
     NoBalance(Address),
     #[error("network error: {0}")]
     Network(#[from] NetworkEndpointError),
+    #[error(transparent)]
+    Erc20(#[from] Erc20Error),
 }
 
 impl AddressVault {
@@ -47,10 +41,7 @@ impl AddressVault {
     pub fn transfer(&self, to: Address, asset: &AssetId, amount: U256) -> Call {
         match asset {
             AssetId::Native { .. } => Call::new(to, Bytes::new(), amount),
-            AssetId::Erc20 { address, .. } => {
-                let calldata = Erc20::transferCall::new((to, amount)).abi_encode();
-                Call::new(*address, calldata.into(), U256::ZERO)
-            }
+            AssetId::Erc20 { address, .. } => Erc20::transfer(*address, to, amount),
         }
     }
 
@@ -62,17 +53,13 @@ impl AddressVault {
     }
 
     async fn erc20_amount(&self, token: Address) -> Result<U256, AddressVaultError> {
-        let call = Erc20::balanceOfCall::new((self.address,));
-        let data = self
-            .provider
-            .call(
-                TransactionRequest::default()
-                    .to(token)
-                    .input(call.abi_encode().into()),
-            )
-            .await?;
-        Erc20::balanceOfCall::abi_decode_returns(&data)
-            .map_err(|_| AddressVaultError::NoBalance(token))
+        let balance = Erc20::new(&*self.provider, token)
+            .balance_of(self.address)
+            .await;
+        match balance {
+            Err(Erc20Error::AbiError(_)) => Err(AddressVaultError::NoBalance(token)),
+            balance => Ok(balance?),
+        }
     }
 }
 

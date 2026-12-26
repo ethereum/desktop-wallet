@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod address;
+mod assets;
 mod data_dir;
 mod executors;
 mod keys;
@@ -86,6 +87,8 @@ pub enum InstanceError {
     Profile(#[from] ProfileError),
     #[error(transparent)]
     StealthVault(#[from] StealthVaultError),
+    #[error(transparent)]
+    Erc20(#[from] edw_erc20::Erc20Error),
 }
 
 impl Instance {

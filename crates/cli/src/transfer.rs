@@ -3,9 +3,7 @@ use std::{fmt, sync::Arc};
 use alloy_primitives::{Address, U256};
 use clap::Args;
 use edw_core::{
-    asset::{
-        Erc20Asset, NATIVE_DECIMALS, format_amount, format_eth, parse_amount, simulate_transfer,
-    },
+    asset::{Asset, format_eth},
     derived_address::DerivedAddress,
     external_signer::ExternalSignerRecord,
     instance::Instance,
@@ -16,15 +14,16 @@ use edw_core::{
     },
     stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
 };
+use edw_erc20::Erc20;
 use edw_network::NetworkEndpoint;
-use edw_primitives::{AssetId, Call, NetworkId};
+use edw_primitives::Call;
 use edw_vault::Vault;
 use edw_vault_address::AddressVault;
 use serde::Serialize;
 
 use crate::{
     GlobalArgs,
-    asset::address_of,
+    asset::find_asset,
     failure,
     input::{Choice, Input},
     profile::ProfileArg,
@@ -84,11 +83,6 @@ struct UnsignedLines {
     data: String,
 }
 
-enum Asset {
-    Eth,
-    Erc20(Erc20Asset),
-}
-
 struct Plan<'a> {
     global: &'a GlobalArgs,
     args: &'a TransferArgs,
@@ -141,38 +135,6 @@ impl fmt::Display for TransferReport {
     }
 }
 
-impl Asset {
-    fn symbol(&self) -> &str {
-        match self {
-            Self::Eth => "ETH",
-            Self::Erc20(asset) => &asset.symbol,
-        }
-    }
-
-    const fn id(&self, network: NetworkId) -> AssetId {
-        match self {
-            Self::Eth => AssetId::Native {
-                chain_id: network.0,
-            },
-            Self::Erc20(asset) => AssetId::Erc20 {
-                chain_id: network.0,
-                address: asset.address,
-            },
-        }
-    }
-
-    const fn decimals(&self) -> u8 {
-        match self {
-            Self::Eth => NATIVE_DECIMALS,
-            Self::Erc20(asset) => asset.decimals,
-        }
-    }
-
-    fn format(&self, amount: U256) -> String {
-        format_amount(amount, self.decimals()).unwrap_or_else(|_| amount.to_string())
-    }
-}
-
 impl Plan<'_> {
     fn report(&self, from: String, from_index: Option<u32>) -> TransferReport {
         TransferReport {
@@ -181,17 +143,21 @@ impl Plan<'_> {
             from_index,
             to: self.to.address.to_string(),
             to_name: self.to.name.clone(),
-            amount: self.asset.format(self.amount),
-            asset: self.asset.symbol().to_string(),
-            token: match &self.asset {
-                Asset::Eth => None,
-                Asset::Erc20(asset) => Some(asset.address.to_string()),
-            },
+            amount: self.format(self.amount),
+            asset: self.asset.metadata().symbol.to_string(),
+            token: self.asset.id().address().map(|token| token.to_string()),
             unsigned: None,
             fee: None,
             max_fee: None,
             transaction: None,
         }
+    }
+
+    /// `amount` of the plan's asset, in the asset's own units.
+    fn format(&self, amount: U256) -> String {
+        self.asset
+            .format_amount(amount)
+            .unwrap_or_else(|_| amount.to_string())
     }
 }
 
@@ -214,9 +180,9 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
         args.amount.as_deref(),
         input,
         "--amount",
-        &format!("Amount ({}): ", asset.symbol()),
+        &format!("Amount ({}): ", asset.metadata().symbol),
     )?;
-    let amount = parse_amount(&amount, asset.decimals())?;
+    let amount = asset.parse_amount(&amount)?;
     if amount.is_zero() {
         return Err(failure::usage("amount must be greater than zero"));
     }
@@ -365,65 +331,63 @@ async fn chosen_asset(
     selector: Option<&str>,
     input: Input,
 ) -> Result<Asset, anyhow::Error> {
-    let Some(selector) = selector else {
-        if input != Input::Terminal {
-            return Ok(Asset::Eth);
-        }
-        return pick_asset(&instance.profile_erc20s(profile).await?, input);
+    let tracked = instance.profile_assets(profile).await?;
+    let asset = match selector {
+        Some(selector) => named_asset(selector, &tracked)?,
+        None if input == Input::Terminal => pick_asset(&tracked, input)?,
+        None => native_asset(&tracked)?,
     };
-    if selector.eq_ignore_ascii_case("eth") {
-        return Ok(Asset::Eth);
-    }
-    named_asset(selector, &instance.profile_erc20s(profile).await?)
+    Ok(asset.clone())
 }
 
-fn named_asset(selector: &str, tracked: &[Erc20Asset]) -> Result<Asset, anyhow::Error> {
-    if selector.eq_ignore_ascii_case("eth") {
-        return Ok(Asset::Eth);
-    }
-    let address = address_of(selector, tracked)?;
+fn named_asset<'a>(selector: &str, tracked: &'a [Asset]) -> Result<&'a Asset, anyhow::Error> {
+    find_asset(selector, tracked)?.ok_or_else(|| {
+        failure::usage(format!(
+            "{selector} is not an asset this profile tracks; see `edw asset list`, or track it with `edw asset add <address>`"
+        ))
+    })
+}
+
+fn native_asset(tracked: &[Asset]) -> Result<&Asset, anyhow::Error> {
     tracked
         .iter()
-        .find(|asset| Some(asset.address) == address)
-        .map(|asset| Asset::Erc20(asset.clone()))
-        .ok_or_else(|| {
-            failure::usage(format!(
-                "{selector} is not an ERC-20 this profile tracks; see `edw asset list`, or track it with `edw asset add <address>`"
-            ))
-        })
+        .find(|asset| asset.id().address().is_none())
+        .ok_or_else(|| failure::usage("this profile does not track the native asset; pass --asset"))
 }
 
 /// The `--asset` value that names `asset` again: its symbol, unless that names something else.
-fn asset_selector(asset: &Erc20Asset, tracked: &[Erc20Asset]) -> String {
-    match named_asset(&asset.symbol, tracked) {
-        Ok(Asset::Erc20(named)) if named.address == asset.address => asset.symbol.clone(),
-        _ => asset.address.to_string(),
+fn asset_selector(asset: &Asset, tracked: &[Asset]) -> String {
+    let symbol = &asset.metadata().symbol;
+    match (named_asset(symbol, tracked), asset.id().address()) {
+        (Ok(named), _) if named.id() == asset.id() => symbol.to_string(),
+        (_, Some(address)) => address.to_string(),
+        (_, None) => symbol.to_string(),
     }
 }
 
-fn pick_asset(tracked: &[Erc20Asset], input: Input) -> Result<Asset, anyhow::Error> {
-    if tracked.is_empty() {
-        input.imply("--asset", Some("ETH".to_string()));
-        return Ok(Asset::Eth);
+/// Asks which of `tracked` to send. The native asset sorts first, so it is the default.
+fn pick_asset(tracked: &[Asset], input: Input) -> Result<&Asset, anyhow::Error> {
+    if let [only] = tracked {
+        input.imply("--asset", Some(asset_selector(only, tracked)));
+        return Ok(only);
     }
-    let choices: Vec<Choice> = std::iter::once(Choice::new("ETH", "--asset", "ETH"))
-        .chain(tracked.iter().map(|asset| {
+    let choices: Vec<Choice> = tracked
+        .iter()
+        .map(|asset| {
+            let symbol = &asset.metadata().symbol;
             let selector = asset_selector(asset, tracked);
-            let label = if selector == asset.symbol {
+            let label = if selector == *symbol {
                 selector.clone()
             } else {
-                format!("{} ({})", asset.symbol, asset.address)
+                format!("{symbol} ({selector})")
             };
             Choice::new(label, "--asset", selector)
-        }))
+        })
         .collect();
-    let Some(choice) = input.choose_or("Select an asset:", &choices, 0)? else {
-        return Ok(Asset::Eth);
-    };
-    Ok(match choice.checked_sub(1) {
-        Some(index) => Asset::Erc20(tracked[index].clone()),
-        None => Asset::Eth,
-    })
+    match input.choose_or("Select an asset:", &choices, 0)? {
+        Some(index) => Ok(&tracked[index]),
+        None => native_asset(tracked),
+    }
 }
 
 async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), anyhow::Error> {
@@ -431,23 +395,23 @@ async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), an
 
     let (address, index) = (account.address(), account.index());
     let vault = AddressVault::new(address, plan.endpoint.clone());
-    let asset_id = plan.asset.id(plan.instance.network().id);
+    let asset_id = plan.asset.id();
     let call = vault.transfer(plan.to.address, &asset_id, plan.amount);
-    if let Asset::Erc20(asset) = &plan.asset {
+    if let Some(token) = asset_id.address() {
+        let symbol = &plan.asset.metadata().symbol;
         let held = vault.balance(&asset_id).await?;
         if held < plan.amount {
             anyhow::bail!(
-                "{} holds {} {}, which does not cover {} {}; add {} {}",
+                "{} holds {} {symbol}, which does not cover {} {symbol}; add {} {symbol}",
                 address,
-                plan.asset.format(held),
-                asset.symbol,
-                plan.asset.format(plan.amount),
-                asset.symbol,
-                plan.asset.format(plan.amount - held),
-                asset.symbol
+                plan.format(held),
+                plan.format(plan.amount),
+                plan.format(plan.amount - held),
             );
         }
-        simulate_transfer(endpoint, address, &call).await?;
+        Erc20::new(endpoint, token)
+            .simulate_transfer(address, plan.to.address, plan.amount)
+            .await?;
     }
     let balance = endpoint.balance(address).await?;
     if balance < call.value {
@@ -492,8 +456,8 @@ async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), an
     };
     let summary = format!(
         "Transfer {} {} from {} ({}) to {recipient}{}.{announces}\nGas, up to {} ETH, is paid by that same account.\nIt installs the 7702 delegation if missing.",
-        plan.asset.format(plan.amount),
-        plan.asset.symbol(),
+        plan.format(plan.amount),
+        plan.asset.metadata().symbol,
         index,
         address,
         plan.to,
@@ -534,34 +498,31 @@ fn required(
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::Address;
+    use edw_primitives::{AssetId, AssetMetadata, NetworkId};
 
     use super::*;
 
-    fn token(byte: u8, symbol: &str) -> Erc20Asset {
-        Erc20Asset {
-            address: Address::repeat_byte(byte),
-            symbol: symbol.to_string(),
-            decimals: 18,
-        }
+    fn token(byte: u8, symbol: &str) -> Asset {
+        Asset::new(
+            AssetId::erc20(1, Address::repeat_byte(byte)),
+            AssetMetadata::new(symbol.to_string(), symbol.to_string(), 18),
+        )
     }
 
     #[test]
-    fn a_picked_token_is_named_again_by_its_recorded_selector() {
+    fn a_picked_asset_is_named_again_by_its_recorded_selector() {
         let shaped = Address::repeat_byte(9).to_string();
-        let tracked = [
+        let mut tracked = Asset::default_assets(NetworkId::LOCAL);
+        tracked.extend([
             token(1, "DAI"),
             token(2, "eth"),
             token(3, "FOO"),
             token(4, "FOO"),
             token(5, &shaped),
-        ];
+        ]);
         for asset in &tracked {
-            let Ok(Asset::Erc20(named)) = named_asset(&asset_selector(asset, &tracked), &tracked)
-            else {
-                panic!("{} names no tracked token", asset.symbol)
-            };
-            assert_eq!(named.address, asset.address);
+            let named = named_asset(&asset_selector(asset, &tracked), &tracked).unwrap();
+            assert_eq!(named, asset);
         }
     }
 }

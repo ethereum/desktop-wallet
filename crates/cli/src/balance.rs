@@ -3,7 +3,7 @@ use std::fmt;
 use alloy_primitives::U256;
 use clap::Args;
 use edw_core::{
-    asset::{NATIVE_DECIMALS, format_amount},
+    asset::Asset,
     balance::{self, AssetTotals, VaultBalances},
     vault::ProfileVault,
 };
@@ -26,15 +26,6 @@ pub struct BalanceArgs {
     detailed: bool,
 }
 
-#[derive(Clone, Serialize)]
-struct Asset {
-    symbol: String,
-    address: Option<String>,
-    decimals: u8,
-    #[serde(skip)]
-    id: AssetId,
-}
-
 #[derive(Serialize)]
 struct Amount {
     #[serde(rename = "amount")]
@@ -44,7 +35,6 @@ struct Amount {
 
 #[derive(Serialize)]
 struct AssetRow {
-    #[serde(flatten)]
     asset: Asset,
     public: Amount,
     private: Amount,
@@ -53,9 +43,7 @@ struct AssetRow {
 
 #[derive(Serialize)]
 struct VaultAssetRow {
-    #[serde(flatten)]
     asset: Asset,
-    #[serde(flatten)]
     balance: Amount,
 }
 
@@ -86,29 +74,22 @@ struct BalanceReport {
     vaults: Option<Vec<VaultRow>>,
 }
 
-impl Asset {
-    fn native(symbol: String, chain_id: u64) -> Self {
-        Self {
-            symbol,
-            address: None,
-            decimals: NATIVE_DECIMALS,
-            id: AssetId::Native { chain_id },
-        }
-    }
-
-    fn amount(&self, amount: U256) -> anyhow::Result<Amount> {
-        Ok(Amount {
+impl Amount {
+    fn new(asset: &Asset, amount: U256) -> anyhow::Result<Self> {
+        Ok(Self {
             base_units: amount.to_string(),
-            formatted: format_amount(amount, self.decimals)?,
+            formatted: asset.format_amount(amount)?,
         })
     }
+}
 
-    fn row(&self, totals: &AssetTotals) -> anyhow::Result<AssetRow> {
-        Ok(AssetRow {
-            asset: self.clone(),
-            public: self.amount(totals.public)?,
-            private: self.amount(totals.private)?,
-            total: self.amount(totals.total())?,
+impl AssetRow {
+    fn new(asset: &Asset, totals: &AssetTotals) -> anyhow::Result<Self> {
+        Ok(Self {
+            asset: asset.clone(),
+            public: Amount::new(asset, totals.public)?,
+            private: Amount::new(asset, totals.private)?,
+            total: Amount::new(asset, totals.total())?,
         })
     }
 }
@@ -118,22 +99,8 @@ impl BalanceArgs {
         let instance = global.open().await?;
         let profile = self.profile.resolve(&instance, global.input()).await?;
 
-        let erc20s = instance.profile_erc20s(&profile).await?;
-        let network = instance.network();
-        let chain_id = network.id.0;
-        let assets: Vec<Asset> =
-            std::iter::once(Asset::native(network.native_asset.clone(), chain_id))
-                .chain(erc20s.into_iter().map(|erc20| Asset {
-                    symbol: erc20.symbol,
-                    address: Some(erc20.address.to_string()),
-                    decimals: erc20.decimals,
-                    id: AssetId::Erc20 {
-                        chain_id,
-                        address: erc20.address,
-                    },
-                }))
-                .collect();
-        let ids: Vec<AssetId> = assets.iter().map(|asset| asset.id.clone()).collect();
+        let assets = instance.profile_assets(&profile).await?;
+        let ids: Vec<AssetId> = assets.iter().map(Asset::id).collect();
 
         // TODO: Sync and display stealth address vault balances
         let vaults: Vec<ProfileVault> = instance
@@ -161,7 +128,7 @@ impl BalanceArgs {
             assets: assets
                 .iter()
                 .zip(&totals)
-                .map(|(asset, totals)| asset.row(totals))
+                .map(|(asset, totals)| AssetRow::new(asset, totals))
                 .collect::<anyhow::Result<_>>()?,
             vaults,
         }
@@ -182,7 +149,7 @@ impl fmt::Display for BalanceReport {
             .iter()
             .map(|row| {
                 vec![
-                    row.asset.symbol.clone(),
+                    row.asset.metadata().symbol.to_string(),
                     row.public.formatted.clone(),
                     row.private.formatted.clone(),
                     row.total.formatted.clone(),
@@ -207,7 +174,12 @@ impl fmt::Display for BalanceReport {
                 let rows: Vec<Vec<String>> = vault
                     .assets
                     .iter()
-                    .map(|row| vec![row.asset.symbol.clone(), row.balance.formatted.clone()])
+                    .map(|row| {
+                        vec![
+                            row.asset.metadata().symbol.to_string(),
+                            row.balance.formatted.clone(),
+                        ]
+                    })
                     .collect();
                 write_table(f, "  ", &["asset", "balance"], &rows)?;
             }
@@ -247,7 +219,7 @@ fn vault_asset_rows(assets: &[Asset], balances: &[U256]) -> anyhow::Result<Vec<V
         .map(|(asset, balance)| {
             Ok(VaultAssetRow {
                 asset: asset.clone(),
-                balance: asset.amount(*balance)?,
+                balance: Amount::new(asset, *balance)?,
             })
         })
         .collect()
@@ -279,6 +251,7 @@ fn write_table(
 
 #[cfg(test)]
 mod tests {
+    use edw_primitives::NetworkId;
     use edw_vault::VaultError;
 
     use super::*;
@@ -290,7 +263,7 @@ mod tests {
             balances: Err(VaultError::Other("unreadable".into())),
         }];
         let rows = vault_rows(
-            &[Asset::native("eth".to_string(), 1)],
+            &Asset::default_assets(NetworkId::MAINNET),
             ["address"].into_iter().zip(&read),
         )
         .unwrap();

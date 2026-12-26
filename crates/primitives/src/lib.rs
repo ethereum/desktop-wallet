@@ -1,4 +1,4 @@
-pub use asset::AssetId;
+pub use asset::{AssetId, AssetMetadata};
 pub use call::Call;
 pub use network::{NetworkId, ParseNetworkIdError};
 
