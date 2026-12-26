@@ -68,7 +68,7 @@ impl NetworkViewArgs {
         let instance = global.open().await?;
         let network = instance.network();
         let mut endpoints = Vec::new();
-        if let Some(config) = instance.active_rpc().await? {
+        if let Some((_, config)) = instance.active_rpc_config().await? {
             let url = match config.kind {
                 RpcConfigKind::Http { url } => url,
             };

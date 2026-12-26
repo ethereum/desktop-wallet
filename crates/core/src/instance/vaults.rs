@@ -78,6 +78,18 @@ impl Instance {
             .collect())
     }
 
+    /// Adds an address vault for the given `profile` unless it already has one at that index.
+    ///
+    /// Returns whether it was added.
+    pub async fn add_address_vault(
+        &self,
+        profile: &ProfileRecord,
+        vault: AddressVaultRecord,
+    ) -> Result<bool, InstanceError> {
+        let added = self.add_address_vaults(profile, vec![vault]).await?;
+        Ok(!added.is_empty())
+    }
+
     /// Adds `vaults` to the given `profile`, skipping each index it already has a vault for.
     ///
     /// Returns the added vaults.
@@ -101,18 +113,6 @@ impl Instance {
         tx.set(&key, &records)?;
         tx.commit().await?;
         Ok(added)
-    }
-
-    /// Adds an address vault for the given `profile` unless it already has one at that index.
-    ///
-    /// Returns whether it was added.
-    pub async fn add_address_vault(
-        &self,
-        profile: &ProfileRecord,
-        vault: AddressVaultRecord,
-    ) -> Result<bool, InstanceError> {
-        let added = self.add_address_vaults(profile, vec![vault]).await?;
-        Ok(!added.is_empty())
     }
 
     /// Sets the stealth vault for the given `profile`.
@@ -201,11 +201,11 @@ mod tests {
 
     use super::*;
 
-    fn record(index: u32) -> AddressVaultRecord {
+    fn record(index: u8) -> AddressVaultRecord {
         AddressVaultRecord {
             inner: DerivedAddress {
-                address: Address::repeat_byte(0xa0),
-                index,
+                address: Address::repeat_byte(index),
+                index: index.into(),
             },
         }
     }
@@ -235,7 +235,22 @@ mod tests {
         );
 
         let stored = instance.address_vault_records(&profile).await.unwrap();
-        let indices: Vec<u32> = stored.iter().map(|record| record.inner.index).collect();
-        assert_eq!(indices, [0, 1]);
+        assert_eq!(stored, [record(0), record(1)]);
+    }
+
+    #[tokio::test]
+    async fn add_address_vaults_adds_each_vault() {
+        let instance = Instance::in_memory(NetworkId(1337)).await;
+        let profile = ProfileRecord::new(0, 0, None);
+        let vaults = vec![record(0), record(1)];
+
+        let added = instance
+            .add_address_vaults(&profile, vaults.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(added, vaults);
+        let stored = instance.address_vault_records(&profile).await.unwrap();
+        assert_eq!(stored, vaults);
     }
 }

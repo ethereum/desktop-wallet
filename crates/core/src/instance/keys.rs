@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
+
 use edw_network::{Network, RpcConfig};
 use edw_store::Key;
+use uuid::Uuid;
 
 use crate::{
     asset::{Erc20Asset, ProfileAssets},
@@ -9,8 +12,8 @@ use crate::{
 };
 
 pub const NETWORK: Key<Network> = Key::new("network");
-pub const RPC_CONFIGS: Key<Vec<RpcConfig>> = Key::new("rpcConfigs");
-pub const ACTIVE_RPC_CONFIG: Key<String> = Key::new("activeRpcConfig");
+pub const ACTIVE_RPC_CONFIG: Key<Uuid> = Key::new("activeRpcConfig");
+pub const RPC_CONFIGS: Key<BTreeMap<Uuid, RpcConfig>> = Key::new("rpcConfigs");
 pub const BUNDLER_CONFIG: Key<Vec<String>> = Key::new("bundlerConfig");
 
 pub const ERC20S: Key<Vec<Erc20Asset>> = Key::new("erc20s");
