@@ -7,6 +7,7 @@ use std::{
 use anyhow::Context;
 use clap::Args;
 use edw_core::{
+    derived_address::DerivedAddress,
     instance::{Instance, InstanceError},
     mnemonic::MnemonicError,
     profile::ProfileRecord,
@@ -20,8 +21,7 @@ use crate::{
     global_args::GlobalArgs,
     input::Input,
     profile::{
-        ProfileSummary, ScannedAddress, first_address_vault, key_of, prompt_profile_name,
-        selector_of, try_scan,
+        ProfileSummary, first_address_vault, key_of, prompt_profile_name, selector_of, try_scan,
     },
     report::Report,
     secret_file,
@@ -51,7 +51,7 @@ pub struct ImportArgs {
 #[derive(Serialize)]
 struct ImportReport {
     profile: ProfileSummary,
-    addresses: Vec<ScannedAddress>,
+    addresses: Vec<DerivedAddress>,
 }
 
 impl ImportArgs {
@@ -70,7 +70,7 @@ impl ImportArgs {
         };
         ImportReport {
             profile: ProfileSummary::new(&profile),
-            addresses: added.into_iter().map(ScannedAddress::from).collect(),
+            addresses: added.into_iter().map(|vault| vault.inner).collect(),
         }
         .emit(global.mode())
     }
@@ -129,7 +129,7 @@ impl fmt::Display for ImportReport {
             let addresses: Vec<String> = self
                 .addresses
                 .iter()
-                .map(|scanned| format!("{}: {}", scanned.index, scanned.address))
+                .map(|scanned| format!("{}: {}", scanned.index(), scanned.address()))
                 .collect();
             write!(f, "\nimporting addresses {}", addresses.join(" "))?;
         }

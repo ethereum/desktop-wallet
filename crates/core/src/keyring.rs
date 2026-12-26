@@ -58,7 +58,7 @@ impl Keyring {
             return Ok(());
         };
         for record in &self.mnemonics {
-            if record.mnemonic()?.standard_address(0, 0)? == identity {
+            if record.mnemonic()?.standard_address(0, 0)?.address() == identity {
                 return Err(MnemonicError::DuplicateSeed {
                     index: record.index,
                 });
@@ -80,7 +80,7 @@ impl Keyring {
                 index: existing.index,
             });
         }
-        let identity = mnemonic.standard_address(0, 0)?;
+        let identity = mnemonic.standard_address(0, 0)?.address();
         if let Some(existing) = self
             .external_signers
             .iter()

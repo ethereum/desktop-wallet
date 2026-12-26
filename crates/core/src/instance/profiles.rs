@@ -5,6 +5,7 @@ use zeroize::Zeroizing;
 use super::{Instance, InstanceError, keys};
 use crate::{
     asset::{self, Erc20Asset},
+    derived_address::DerivedAddress,
     external_signer::{ExternalSigner, ExternalSignerRecord},
     keyring::Keyring,
     mnemonic::{Mnemonic, MnemonicRecord},
@@ -204,7 +205,7 @@ impl Instance {
         &self,
         profile: &ProfileRecord,
         index: u32,
-    ) -> Result<Address, InstanceError> {
+    ) -> Result<DerivedAddress, InstanceError> {
         Ok(self
             .mnemonic(profile)
             .await?
@@ -384,7 +385,10 @@ mod tests {
         // `m/44'/60'/1'/0/2` of `SECOND_FIXTURE`.
         assert_eq!(
             address,
-            alloy_primitives::address!("0x8D518dd6ebD188c590345C9409F00e47069F3E13")
+            DerivedAddress::new(
+                alloy_primitives::address!("0x8D518dd6ebD188c590345C9409F00e47069F3E13"),
+                2
+            )
         );
     }
 

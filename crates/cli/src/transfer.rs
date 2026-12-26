@@ -6,6 +6,7 @@ use edw_core::{
     asset::{
         Erc20Asset, NATIVE_DECIMALS, format_amount, format_eth, parse_amount, simulate_transfer,
     },
+    derived_address::DerivedAddress,
     external_signer::ExternalSignerRecord,
     instance::Instance,
     profile::ProfileRecord,
@@ -14,7 +15,6 @@ use edw_core::{
         decode_meta_stealth_address_scheme_3,
     },
     stealth::{announce_call, deployment, get_registered_meta_address, new_announcement},
-    vault::DerivedAddress,
 };
 use edw_network::NetworkEndpoint;
 use edw_primitives::{AssetId, Call, NetworkId};
@@ -30,8 +30,8 @@ use crate::{
     profile::ProfileArg,
     report::Report,
     spend::{
-        Consent, account_at, account_by_address, confirm, connect_seed_device, declined,
-        ensure_phrase, mnemonic, parse_address, send,
+        Consent, account_from, confirm, connect_seed_device, declined, ensure_phrase, mnemonic,
+        parse_address, send,
     },
 };
 
@@ -308,11 +308,7 @@ async fn source(
     let profile_index = plan.profile.profile_index;
     let Some(external) = external else {
         let phrase = mnemonic(plan.instance, plan.profile).await?;
-        return if let Ok(index) = from.parse::<u32>() {
-            account_at(&phrase, profile_index, index)
-        } else {
-            account_by_address(&phrase, profile_index, from)
-        };
+        return account_from(&phrase, profile_index, from);
     };
     let stored: Vec<DerivedAddress> = plan
         .instance
@@ -321,46 +317,40 @@ async fn source(
         .into_iter()
         .map(|record| record.inner)
         .collect();
-    let (index, address) = if let Ok(index) = from.parse::<u32>() {
-        if let Some(stored) = stored.iter().find(|stored| stored.index == index) {
-            (index, stored.address)
-        } else {
-            let device = connect_seed_device(&external).await?;
-            (index, device.standard_address(index, profile_index).await?)
+    if let Ok(index) = from.parse::<u32>() {
+        if let Some(stored) = stored.iter().find(|stored| stored.index() == index) {
+            return Ok(*stored);
         }
-    } else {
-        let address = parse_address(from)?;
-        if let Some(stored) = stored.iter().find(|stored| stored.address == address) {
-            (stored.index, address)
-        } else {
-            (
-                handed_out_index(plan, &external, &stored, address).await?,
-                address,
-            )
-        }
-    };
-    Ok(DerivedAddress { address, index })
+        let device = connect_seed_device(&external).await?;
+        return Ok(device.standard_address(index, profile_index).await?);
+    }
+    let address = parse_address(from)?;
+    if let Some(stored) = stored.iter().find(|stored| stored.address() == address) {
+        return Ok(*stored);
+    }
+    handed_out_account(plan, &external, &stored, address).await
 }
 
 /// Finds `address` among the handed-out indices that have no address vault yet.
 ///
 /// `receive` hands an index out, and only a rescan that finds it used stores its vault.
-async fn handed_out_index(
+async fn handed_out_account(
     plan: &Plan<'_>,
     external: &ExternalSignerRecord,
     stored: &[DerivedAddress],
     address: Address,
-) -> Result<u32, anyhow::Error> {
+) -> Result<DerivedAddress, anyhow::Error> {
     let profile_index = plan.profile.profile_index;
     let unstored: Vec<u32> = (0..plan.instance.next_fresh_index(plan.profile).await?)
-        .filter(|index| !stored.iter().any(|stored| stored.index == *index))
+        .filter(|index| !stored.iter().any(|stored| stored.index() == *index))
         .collect();
     if !unstored.is_empty() {
         let device = connect_seed_device(external).await?;
         eprintln!("Looking for this address on the hardware wallet...");
         for index in unstored {
-            if device.standard_address(index, profile_index).await? == address {
-                return Ok(index);
+            let account = device.standard_address(index, profile_index).await?;
+            if account.address() == address {
+                return Ok(account);
             }
         }
     }
@@ -439,7 +429,7 @@ fn pick_asset(tracked: &[Erc20Asset], input: Input) -> Result<Asset, anyhow::Err
 async fn from_account(plan: &Plan<'_>, account: DerivedAddress) -> Result<(), anyhow::Error> {
     let endpoint = plan.endpoint.as_ref();
 
-    let DerivedAddress { address, index } = account;
+    let (address, index) = (account.address(), account.index());
     let vault = AddressVault::new(address, plan.endpoint.clone());
     let asset_id = plan.asset.id(plan.instance.network().id);
     let call = vault.transfer(plan.to.address, &asset_id, plan.amount);

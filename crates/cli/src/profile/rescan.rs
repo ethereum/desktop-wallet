@@ -1,11 +1,12 @@
 use std::fmt;
 
 use clap::Args;
+use edw_core::derived_address::DerivedAddress;
 use serde::Serialize;
 
 use crate::{
     global_args::GlobalArgs,
-    profile::{ProfileArg, ProfileSummary, ScannedAddress, scan},
+    profile::{ProfileArg, ProfileSummary, scan},
     report::Report,
 };
 
@@ -18,7 +19,7 @@ pub struct RescanArgs {
 #[derive(Serialize)]
 struct RescanReport {
     profile: ProfileSummary,
-    added: Vec<ScannedAddress>,
+    added: Vec<DerivedAddress>,
 }
 
 impl RescanArgs {
@@ -29,7 +30,7 @@ impl RescanArgs {
         let added = instance.add_address_vaults(&profile, proposed).await?;
         RescanReport {
             profile: ProfileSummary::new(&profile),
-            added: added.into_iter().map(ScannedAddress::from).collect(),
+            added: added.into_iter().map(|vault| vault.inner).collect(),
         }
         .emit(global.mode())
     }
@@ -49,7 +50,7 @@ impl fmt::Display for RescanReport {
             let addresses: Vec<String> = self
                 .added
                 .iter()
-                .map(|added| format!("{}: {}", added.index, added.address))
+                .map(|added| format!("{}: {}", added.index(), added.address()))
                 .collect();
             write!(f, "\nadded addresses {}", addresses.join(" "))?;
         }

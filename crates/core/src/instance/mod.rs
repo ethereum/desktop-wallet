@@ -3,7 +3,6 @@ use std::{
     sync::Arc,
 };
 
-pub use address::FreshAddress;
 pub use data_dir::DataDir;
 use edw_executor_simple::SimpleExecutorError;
 use edw_network::{Network, NetworkEndpoint, NetworkEndpointError};

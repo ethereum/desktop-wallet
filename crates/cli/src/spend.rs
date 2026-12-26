@@ -4,11 +4,11 @@ use alloy_primitives::{Address, TxHash, U256};
 use anyhow::Context;
 use clap::Args;
 use edw_core::{
+    derived_address::DerivedAddress,
     external_signer::{ExternalSignerDevice, ExternalSignerRecord, SeedDevice},
     instance::Instance,
-    mnemonic::Mnemonic,
+    mnemonic::{Mnemonic, scan::MAX_INDEX},
     profile::ProfileRecord,
-    vault::DerivedAddress,
 };
 use edw_executor::{Executor, ExecutorError, Prepared};
 use zeroize::Zeroizing;
@@ -74,31 +74,32 @@ pub async fn connect_seed_device(
     Ok(device)
 }
 
-pub fn account_at(
+/// The standard address `from` names as an index or an address.
+pub fn account_from(
     mnemonic: &Mnemonic,
     profile_index: u32,
-    index: u32,
+    from: &str,
 ) -> Result<DerivedAddress, anyhow::Error> {
-    Ok(DerivedAddress {
-        address: mnemonic.standard_address(index, profile_index)?,
-        index,
-    })
+    if let Ok(index) = from.parse::<u32>() {
+        return Ok(mnemonic.standard_address(index, profile_index)?);
+    }
+    account_by_address(mnemonic, profile_index, from)
 }
 
-pub fn account_by_address(
+fn account_by_address(
     mnemonic: &Mnemonic,
     profile_index: u32,
     address: &str,
 ) -> Result<DerivedAddress, anyhow::Error> {
     let address = parse_address(address)?;
-    for index in 0..1000 {
-        let account = account_at(mnemonic, profile_index, index)?;
-        if account.address == address {
+    for index in 0..MAX_INDEX {
+        let account = mnemonic.standard_address(index, profile_index)?;
+        if account.address() == address {
             return Ok(account);
         }
     }
     anyhow::bail!(
-        "address {address} is not one of the first 1000 standard addresses of this profile"
+        "address {address} is not one of the first {MAX_INDEX} standard addresses of this profile"
     )
 }
 

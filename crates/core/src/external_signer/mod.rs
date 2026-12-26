@@ -5,7 +5,7 @@ use edw_network::NetworkEndpoint;
 use edw_signer::EcdsaSigner;
 use serde::{Deserialize, Serialize};
 
-use crate::mnemonic::{MnemonicError, scan::EoaScan};
+use crate::{derived_address::DerivedAddress, mnemonic::MnemonicError};
 
 /// A connected device that holds a profile's seed, in place of its recovery phrase.
 ///
@@ -30,14 +30,14 @@ pub trait SeedDevice: Send + Sync {
         &self,
         address_index: u32,
         profile_index: u32,
-    ) -> Result<Address, ExternalSignerError>;
+    ) -> Result<DerivedAddress, ExternalSignerError>;
 
     /// [`crate::mnemonic::Mnemonic::scan_standard_eoas`], reading each address from the device.
     async fn scan_standard_eoas(
         &self,
         profile_index: u32,
         endpoint: &dyn NetworkEndpoint,
-    ) -> Result<EoaScan, ExternalSignerError>;
+    ) -> Result<Vec<DerivedAddress>, ExternalSignerError>;
 }
 
 /// A keyring entry for keys held outside the wallet.

@@ -10,7 +10,7 @@ use crate::{
     mnemonic::{Mnemonic, MnemonicError},
     profile::ProfileRecord,
     stealth::deployment,
-    vault::{AddressVaultRecord, DerivedAddress, ProfileVault, StealthVaultRecord},
+    vault::{AddressVaultRecord, ProfileVault, StealthVaultRecord},
 };
 
 impl Instance {
@@ -38,7 +38,7 @@ impl Instance {
         let avr = self.address_vault_records(profile).await?;
         let av = avr
             .iter()
-            .map(|record| AddressVault::new(record.inner.address, endpoint.clone()))
+            .map(|record| AddressVault::new(record.inner.address(), endpoint.clone()))
             .collect();
         Ok(av)
     }
@@ -61,20 +61,17 @@ impl Instance {
         profile: &ProfileRecord,
     ) -> Result<Vec<AddressVaultRecord>, InstanceError> {
         let endpoint = self.rpc().await?;
-        let scan = self
+        let scanned = self
             .mnemonic(profile)
             .await?
             .scan_standard_eoas(profile.profile_index, endpoint.as_ref())
             .await?;
 
         let stored = self.address_vault_records(profile).await?;
-        Ok(scan
-            .addresses
+        Ok(scanned
             .into_iter()
-            .map(|(index, address)| AddressVaultRecord {
-                inner: DerivedAddress { address, index },
-            })
-            .filter(|vault| !has_index(&stored, vault.inner.index))
+            .map(|inner| AddressVaultRecord { inner })
+            .filter(|vault| !has_index(&stored, vault.inner.index()))
             .collect())
     }
 
@@ -103,7 +100,7 @@ impl Instance {
         let mut records = tx.get(&key).await?.unwrap_or_default();
         let mut added = Vec::new();
         for vault in vaults {
-            if has_index(&records, vault.inner.index) {
+            if has_index(&records, vault.inner.index()) {
                 continue;
             }
             records.push(vault.clone());
@@ -191,7 +188,7 @@ impl Instance {
 }
 
 fn has_index(records: &[AddressVaultRecord], index: u32) -> bool {
-    records.iter().any(|record| record.inner.index == index)
+    records.iter().any(|record| record.inner.index() == index)
 }
 
 #[cfg(test)]
@@ -200,13 +197,11 @@ mod tests {
     use edw_primitives::NetworkId;
 
     use super::*;
+    use crate::derived_address::DerivedAddress;
 
     fn record(index: u8) -> AddressVaultRecord {
         AddressVaultRecord {
-            inner: DerivedAddress {
-                address: Address::repeat_byte(index),
-                index: index.into(),
-            },
+            inner: DerivedAddress::new(Address::repeat_byte(index), index.into()),
         }
     }
 
