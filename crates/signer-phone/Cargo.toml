@@ -1,0 +1,30 @@
+[package]
+name = "edw-signer-phone"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+alloy-consensus.workspace = true
+alloy-eips.workspace = true
+alloy-primitives = { workspace = true, features = ["getrandom", "k256"] }
+async-trait.workspace = true
+edw-signer.workspace = true
+edw-signer-protocol.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+alloy-provider.workspace = true
+alloy-signer.workspace = true
+alloy-signer-local.workspace = true
+bip32.workspace = true
+bip39.workspace = true
+edw-executor.workspace = true
+edw-executor-simple.workspace = true
+edw-network.workspace = true
+edw-primitives.workspace = true
+kohaku-fork-kit.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

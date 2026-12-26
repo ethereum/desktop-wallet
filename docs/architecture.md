@@ -10,6 +10,7 @@ Each seam is a trait crate, and each implementation is a crate of its own beside
 crates/primitives          # edw-primitives: types several crates share: Call, AssetId, NetworkId
 crates/signer              # edw-signer: the EcdsaSigner trait
 crates/signer-private-key  # edw-signer-private-key: an EcdsaSigner over a local private key
+crates/signer-phone        # edw-signer-phone: an EcdsaSigner whose keys are on a phone, over a Transport
 crates/signer-protocol     # edw-signer-protocol: the messages the wallet and an external signer exchange
 crates/signer-ledger       # edw-signer-ledger: an EcdsaSigner on a Ledger running EDW Signer
 crates/executor            # edw-executor: the Executor trait
