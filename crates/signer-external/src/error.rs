@@ -14,6 +14,8 @@ pub enum ExternalSignerError {
     Refused(ErrorObject),
     #[error("the external signer paired other profiles than {requested:?}")]
     OtherProfiles { requested: Vec<u32> },
+    #[error("profile {0} is not paired with the external signer")]
+    UnpairedProfile(u32),
     #[error("the signature is not from {expected} over what was sent")]
     WrongSignature { expected: Address },
 }

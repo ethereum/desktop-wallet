@@ -11,6 +11,7 @@ edw-executor-simple = { workspace = true }
 edw-network = { workspace = true }
 edw-primitives = { workspace = true }
 edw-signer = { workspace = true }
+edw-signer-external = { workspace = true }
 edw-signer-private-key = { workspace = true }
 edw-store = { workspace = true }
 edw-store-redb = { workspace = true }
@@ -44,6 +45,7 @@ alloy-signer-local = { workspace = true }
 
 [dev-dependencies]
 edw-network = { workspace = true, features = ["test-support"] }
+edw-signer-protocol = { workspace = true }
 postcard = { workspace = true, features = ["use-std"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["full"] }

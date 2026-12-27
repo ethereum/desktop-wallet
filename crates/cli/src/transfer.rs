@@ -5,7 +5,6 @@ use clap::Args;
 use edw_core::{
     asset::{Asset, format_eth},
     derived_address::DerivedAddress,
-    external_signer::ExternalSignerRecord,
     instance::Instance,
     profile::ProfileRecord,
     recipient::{
@@ -28,10 +27,7 @@ use crate::{
     input::{Choice, Input},
     profile::ProfileArg,
     report::Report,
-    spend::{
-        Consent, account_from, confirm, connect_seed_device, declined, ensure_phrase, mnemonic,
-        parse_address, send,
-    },
+    spend::{Consent, account_from, confirm, declined, ensure_phrase, send},
 };
 
 #[derive(Args, Debug)]
@@ -168,7 +164,6 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
     }
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, input).await?;
-    let external = instance.external_signer(&profile).await?;
     let from = required(
         args.from.as_deref(),
         input,
@@ -200,7 +195,7 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
         ensure_phrase(
             &instance,
             &profile,
-            "and sending to a stealth address is not implemented yet",
+            "and sending to a stealth address without one is not implemented yet",
         )
         .await?;
         let (stealth_recipient, stealth_announce_call) =
@@ -225,8 +220,11 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
         to,
         announce_call,
     };
-    let source = source(&plan, external, &from).await?;
-    from_account(&plan, source).await
+    let account = {
+        let source = instance.signer_source(&profile).await?;
+        account_from(source.as_ref(), profile.profile_index, &from)?
+    };
+    from_account(&plan, account).await
 }
 
 /// A new stealth address for `to`, and the call that announces it.
@@ -264,65 +262,6 @@ async fn generate_stealth_address_and_announcement(
         address: Address::from(announcement.stealth_address),
     };
     Ok((to, announce_call(&deployment, &announcement)))
-}
-
-async fn source(
-    plan: &Plan<'_>,
-    external: Option<ExternalSignerRecord>,
-    from: &str,
-) -> Result<DerivedAddress, anyhow::Error> {
-    let profile_index = plan.profile.profile_index;
-    let Some(external) = external else {
-        let phrase = mnemonic(plan.instance, plan.profile).await?;
-        return account_from(&phrase, profile_index, from);
-    };
-    let stored: Vec<DerivedAddress> = plan
-        .instance
-        .address_vault_records(plan.profile)
-        .await?
-        .into_iter()
-        .map(|record| record.inner)
-        .collect();
-    if let Ok(index) = from.parse::<u32>() {
-        if let Some(stored) = stored.iter().find(|stored| stored.index() == index) {
-            return Ok(*stored);
-        }
-        let device = connect_seed_device(&external).await?;
-        return Ok(device.standard_address(index, profile_index).await?);
-    }
-    let address = parse_address(from)?;
-    if let Some(stored) = stored.iter().find(|stored| stored.address() == address) {
-        return Ok(*stored);
-    }
-    handed_out_account(plan, &external, &stored, address).await
-}
-
-/// Finds `address` among the handed-out indices that have no address vault yet.
-///
-/// `receive` hands an index out, and only a rescan that finds it used stores its vault.
-async fn handed_out_account(
-    plan: &Plan<'_>,
-    external: &ExternalSignerRecord,
-    stored: &[DerivedAddress],
-    address: Address,
-) -> Result<DerivedAddress, anyhow::Error> {
-    let profile_index = plan.profile.profile_index;
-    let unstored: Vec<u32> = (0..plan.instance.next_fresh_index(plan.profile).await?)
-        .filter(|index| !stored.iter().any(|stored| stored.index() == *index))
-        .collect();
-    if !unstored.is_empty() {
-        let device = connect_seed_device(external).await?;
-        eprintln!("Looking for this address on the hardware wallet...");
-        for index in unstored {
-            let account = device.standard_address(index, profile_index).await?;
-            if account.address() == address {
-                return Ok(account);
-            }
-        }
-    }
-    Err(failure::usage(format!(
-        "{address} is not one of this profile's addresses; pass its index"
-    )))
 }
 
 async fn chosen_asset(

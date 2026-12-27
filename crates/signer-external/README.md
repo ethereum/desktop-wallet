@@ -1,6 +1,6 @@
 # edw-signer-external
 
-An `EcdsaSigner` whose keys are outside the wallet, such as on a phone or an offline computer. It writes `edw-signer-protocol` requests and checks the replies; a `Transport` from the caller carries the bytes both ways.
+An `EcdsaSigner` whose keys are outside the wallet, such as on a phone or an offline computer. It writes `edw-signer-protocol` requests and checks the replies; a `Transport` from the caller carries the bytes both ways. An `ExternalSignerSource` derives the addresses of a paired signer without asking it.
 
 ## Example
 

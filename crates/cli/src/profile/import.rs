@@ -146,9 +146,8 @@ fn stored_seed_hint(
     let Some(InstanceError::Mnemonic(stored)) = error.downcast_ref::<InstanceError>() else {
         return error;
     };
-    let (MnemonicError::DuplicatePhrase { index }
-    | MnemonicError::DuplicateSigner { index }
-    | MnemonicError::DuplicateSeed { index }) = stored
+    let (MnemonicError::DuplicatePhrase { index } | MnemonicError::DuplicateSeed { index }) =
+        stored
     else {
         return error;
     };
@@ -198,7 +197,7 @@ mod tests {
             ProfileRecord::new(1, 0, Some("my device".to_string())),
             ProfileRecord::new(1, 2, Some("device".to_string())),
         ];
-        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSeed { index: 1 });
 
         let error = stored_seed_hint(stored.into(), &profiles, 2);
 
@@ -226,17 +225,17 @@ mod tests {
     #[test]
     fn a_stored_signer_without_the_index_gets_no_command() {
         let profiles = [ProfileRecord::new(1, 0, Some("device".to_string()))];
-        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSeed { index: 1 });
 
         let error = stored_seed_hint(stored.into(), &profiles, 3);
 
-        assert_eq!(error.to_string(), "this signer is already stored");
+        assert_eq!(error.to_string(), "this seed is already stored");
     }
 
     #[test]
     fn a_profile_name_unsafe_in_a_shell_is_given_by_key() {
         let profiles = [ProfileRecord::new(1, 0, Some("my device".to_string()))];
-        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSigner { index: 1 });
+        let stored = InstanceError::Mnemonic(MnemonicError::DuplicateSeed { index: 1 });
 
         let error = stored_seed_hint(stored.into(), &profiles, 0);
 

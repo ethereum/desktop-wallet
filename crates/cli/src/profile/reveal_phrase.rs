@@ -3,13 +3,7 @@ use std::io::{self, IsTerminal};
 use clap::Args;
 use edw_core::{instance::Instance, profile::ProfileRecord};
 
-use crate::{
-    failure,
-    global_args::GlobalArgs,
-    profile::{ON_DEVICE, ProfileArg},
-    spend::ensure_phrase,
-    unlock,
-};
+use crate::{failure, global_args::GlobalArgs, profile::ProfileArg, spend::ensure_phrase, unlock};
 
 #[derive(Args, Debug)]
 pub struct RevealPhraseArgs {
@@ -42,7 +36,7 @@ impl RevealPhraseArgs {
             .profile
             .resolve_phrase_profile(&instance, input)
             .await?;
-        ensure_phrase(&instance, &profile, ON_DEVICE).await?;
+        ensure_phrase(&instance, &profile, "so there is none to show").await?;
         let mut profiles = instance.profiles().await?;
         profiles.sort_by_key(ProfileRecord::key);
         let sharing: Vec<String> = profiles

@@ -13,7 +13,7 @@ rpcConfigs              # Vec<RpcConfig { name, kind, event_block_range, call_in
 activeRpcConfig         # name of the active RPC config
 bundlerConfig           # Vec<String>, bundler URLs in fallback order
 assets                  # BTreeMap<AssetId, AssetMetadata { name, symbol, decimals }>, every asset known on this network
-keyring                 # Keyring { mnemonics, external_signers }: recovery phrases and signers holding their own keys
+keyring                 # Keyring { mnemonics, external_signers }: recovery phrases and the public keys of external signers
 profiles                # ProfileIndex, a Vec<ProfileRecord { m, x, name }>
 assets:{m}:{x}          # BTreeSet<AssetId>, the assets the profile tracks; seeded with the network's defaults when the profile is created
 nextAddress:{m}:{x}     # the lowest address index `receive` has not handed out
@@ -27,12 +27,12 @@ A key is a name and its ids, each length-prefixed, so no two keys share a path.
 
 The keyring holds recovery phrases and external signers, indexed by `m` in one sequence.
 Keys are derived from a phrase on use and never stored.
-An external signer keeps its keys and signs on its device; the keyring stores only what identifies the device.
+An external signer keeps its private keys; the keyring stores its account public keys, which addresses derive from, and its first address, which identifies the seed.
 
 ## Profiles
 
 A profile is a keyring entry `m` and a profile index `x`, the BIP-44 `account'` leaf.
-Profiles may share a phrase under different `x`. An external signer holds one profile.
+Profiles may share a phrase under different `x`. One profile can be paired with each external signer.
 
 A profile derives its keys at `x`:
 

@@ -8,7 +8,7 @@ Each seam is a trait crate, and each implementation is a crate of its own beside
 
 ```sh
 crates/primitives          # edw-primitives: types several crates share: Call, AssetId, NetworkId
-crates/signer              # edw-signer: the EcdsaSigner trait
+crates/signer              # edw-signer: the EcdsaSigner and SignerSource traits
 crates/signer-private-key  # edw-signer-private-key: an EcdsaSigner over a local private key
 crates/signer-external     # edw-signer-external: an EcdsaSigner whose keys are outside the wallet, over a Transport
 crates/signer-protocol     # edw-signer-protocol: the messages the wallet and an external signer exchange
@@ -39,8 +39,9 @@ RpcConfig        # a stored, named way to reach the network (one http URL today;
 BundlerConfig    # ordered bundler URLs for this network; later URLs are fallbacks
 NetworkEndpoint  # what an RPC config resolves into at runtime; must serve the network id before use
 Keyring          # recovery phrases and external signers, in one index sequence
-Profile          # a user-named group of signers, executors and vaults at one index of a recovery phrase or a hardware wallet
-EcdsaSigner      # signs for one address: private key, hardware, remote
+Profile          # a user-named group of signers, executors and vaults at one index of a recovery phrase or an external signer
+SignerSource     # derives the addresses of one seed: a recovery phrase, or an external signer's account key
+EcdsaSigner      # signs for one address: private key, external, remote
 Executor         # sends calls for one address and reports their receipts
 Vault            # reports a balance of each asset, public or private; moving assets is the implementation's own API
 Store            # encrypted records under typed keys, read and written in transactions over a Backend

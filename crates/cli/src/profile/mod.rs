@@ -20,8 +20,6 @@ mod rename;
 mod rescan;
 mod reveal_phrase;
 
-const ON_DEVICE: &str = "which keeps its recovery phrase on the device";
-
 #[derive(Subcommand)]
 pub enum Command {
     /// List profiles.
@@ -104,9 +102,9 @@ impl ProfileArg {
         let profiles = phrase_profiles(instance).await?;
         if profiles.is_empty() && self.selector.is_none() && !instance.profiles().await?.is_empty()
         {
-            return Err(failure::usage(format!(
-                "every profile is on a hardware wallet, {ON_DEVICE}"
-            )));
+            return Err(failure::usage(
+                "no profile has a recovery phrase in this wallet",
+            ));
         }
         self.select(instance, input, profiles, selector_of).await
     }
@@ -221,7 +219,7 @@ fn prompt_profile_name(
 async fn phrase_profiles(instance: &Instance) -> Result<Vec<ProfileRecord>, anyhow::Error> {
     let mut profiles = Vec::new();
     for profile in instance.profiles().await? {
-        if instance.external_signer(&profile).await?.is_none() {
+        if instance.has_recovery_phrase(&profile).await? {
             profiles.push(profile);
         }
     }

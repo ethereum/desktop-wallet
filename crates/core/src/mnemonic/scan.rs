@@ -2,8 +2,9 @@ use std::future::Future;
 
 use alloy_primitives::Address;
 use edw_network::NetworkEndpoint;
+use edw_signer::SignerSource;
 
-use super::{Mnemonic, MnemonicError};
+use super::MnemonicError;
 use crate::derived_address::DerivedAddress;
 
 /// How many standard addresses a search covers before it gives up.
@@ -12,40 +13,35 @@ pub const MAX_INDEX: u32 = 1000;
 /// How many unused addresses in a row end a scan.
 const GAP_LIMIT: usize = 20;
 
-impl Mnemonic {
-    /// Derives standard EOAs for `profile_index` until [`GAP_LIMIT`] in a row are unused.
-    ///
-    /// Returns the addresses from index 0 through the last used index, inclusive.
-    pub async fn scan_standard_eoas(
-        &self,
-        profile_index: u32,
-        endpoint: &dyn NetworkEndpoint,
-    ) -> Result<Vec<DerivedAddress>, MnemonicError> {
-        scan_with(
-            |address_index| async move { self.standard_address(address_index, profile_index) },
-            |address| async move { Ok(endpoint.has_activity(address).await?) },
-        )
-        .await
-    }
+/// Derives standard EOAs for `profile_index` until [`GAP_LIMIT`] in a row are unused.
+///
+/// Returns the addresses from index 0 through the last used index, inclusive.
+pub async fn scan_standard_eoas(
+    source: &dyn SignerSource,
+    profile_index: u32,
+    endpoint: &dyn NetworkEndpoint,
+) -> Result<Vec<DerivedAddress>, MnemonicError> {
+    scan_with(
+        |index| DerivedAddress::derive(source, index, profile_index),
+        |address| async move { Ok(endpoint.has_activity(address).await?) },
+    )
+    .await
 }
 
-/// [`Mnemonic::scan_standard_eoas`] over the addresses `address_at` returns.
-pub(crate) async fn scan_with<E, A, AFut, U, UFut>(
-    mut address_at: A,
-    mut is_used: U,
-) -> Result<Vec<DerivedAddress>, E>
+async fn scan_with<A, U, UFut>(
+    address_at: A,
+    is_used: U,
+) -> Result<Vec<DerivedAddress>, MnemonicError>
 where
-    E: From<MnemonicError>,
-    A: FnMut(u32) -> AFut,
-    AFut: Future<Output = Result<DerivedAddress, E>>,
-    U: FnMut(Address) -> UFut,
-    UFut: Future<Output = Result<bool, E>>,
+    A: Fn(u32) -> Result<DerivedAddress, MnemonicError>,
+    U: Fn(Address) -> UFut,
+    UFut: Future<Output = Result<bool, MnemonicError>>,
 {
     let mut scanned = Vec::new();
     let mut len_through_last_used = 0;
 
     for address_index in 0..MAX_INDEX {
-        let address = address_at(address_index).await?;
+        let address = address_at(address_index)?;
         scanned.push(address);
         if is_used(address.address()).await? {
             len_through_last_used = scanned.len();
@@ -56,7 +52,7 @@ where
         }
     }
 
-    Err(MnemonicError::ScanLimit(MAX_INDEX).into())
+    Err(MnemonicError::ScanLimit(MAX_INDEX))
 }
 
 #[cfg(test)]
@@ -69,6 +65,7 @@ mod tests {
     use edw_network::test_support::mocked_provider;
 
     use super::*;
+    use crate::mnemonic::Mnemonic;
 
     const FIXTURE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -78,10 +75,10 @@ mod tests {
 
     /// Scans fake addresses with those at `used` in use.
     async fn scan_used(used: &[u8]) -> Vec<DerivedAddress> {
-        scan_with::<MnemonicError, _, _, _, _>(
+        scan_with(
             |index| {
                 let address = Address::with_last_byte(index as u8);
-                ready(Ok(DerivedAddress::new(address, index)))
+                Ok(DerivedAddress::new(address, index))
             },
             |address| ready(Ok(used.contains(&address[19]))),
         )
@@ -102,8 +99,8 @@ mod tests {
 
     #[tokio::test]
     async fn scan_without_a_gap_errors() {
-        let result = scan_with::<MnemonicError, _, _, _, _>(
-            |index| ready(Ok(DerivedAddress::new(Address::ZERO, index))),
+        let result = scan_with(
+            |index| Ok(DerivedAddress::new(Address::ZERO, index)),
             |_| ready(Ok(true)),
         )
         .await;
@@ -124,8 +121,7 @@ mod tests {
             }
         }
 
-        let addresses = fixture()
-            .scan_standard_eoas(0, mocked_provider(&mock).as_ref())
+        let addresses = scan_standard_eoas(&fixture(), 0, mocked_provider(&mock).as_ref())
             .await
             .unwrap();
 

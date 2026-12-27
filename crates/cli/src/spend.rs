@@ -5,12 +5,12 @@ use anyhow::Context;
 use clap::Args;
 use edw_core::{
     derived_address::DerivedAddress,
-    external_signer::{ExternalSignerDevice, ExternalSignerRecord, SeedDevice},
     instance::Instance,
     mnemonic::{Mnemonic, scan::MAX_INDEX},
     profile::ProfileRecord,
 };
 use edw_executor::{Executor, ExecutorError, Prepared};
+use edw_signer::SignerSource;
 use zeroize::Zeroizing;
 
 use crate::{failure, input::Input};
@@ -49,51 +49,41 @@ pub async fn mnemonic(
     Ok(Mnemonic::parse(phrase.as_str())?)
 }
 
-/// Refuses `profile` when it is on a hardware wallet.
-///
-/// `reason` completes "<profile> is on a hardware wallet, ".
+/// `reason` completes "<profile> has no recovery phrase in this wallet, ".
 pub async fn ensure_phrase(
     instance: &Instance,
     profile: &ProfileRecord,
     reason: &str,
 ) -> Result<(), anyhow::Error> {
-    if instance.external_signer(profile).await?.is_some() {
+    if !instance.has_recovery_phrase(profile).await? {
         return Err(failure::usage(format!(
-            "{} is on a hardware wallet, {reason}",
+            "{} has no recovery phrase in this wallet, {reason}",
             profile.display_name()
         )));
     }
     Ok(())
 }
 
-pub async fn connect_seed_device(
-    external: &ExternalSignerRecord,
-) -> Result<Box<dyn SeedDevice>, anyhow::Error> {
-    eprintln!("Connecting to the hardware wallet...");
-    let ExternalSignerDevice::Seed(device) = external.connect().await?;
-    Ok(device)
-}
-
 /// The standard address `from` names as an index or an address.
 pub fn account_from(
-    mnemonic: &Mnemonic,
+    source: &dyn SignerSource,
     profile_index: u32,
     from: &str,
 ) -> Result<DerivedAddress, anyhow::Error> {
     if let Ok(index) = from.parse::<u32>() {
-        return Ok(mnemonic.standard_address(index, profile_index)?);
+        return Ok(DerivedAddress::derive(source, index, profile_index)?);
     }
-    account_by_address(mnemonic, profile_index, from)
+    account_by_address(source, profile_index, from)
 }
 
 fn account_by_address(
-    mnemonic: &Mnemonic,
+    source: &dyn SignerSource,
     profile_index: u32,
     address: &str,
 ) -> Result<DerivedAddress, anyhow::Error> {
     let address = parse_address(address)?;
     for index in 0..MAX_INDEX {
-        let account = mnemonic.standard_address(index, profile_index)?;
+        let account = DerivedAddress::derive(source, index, profile_index)?;
         if account.address() == address {
             return Ok(account);
         }
@@ -125,7 +115,7 @@ pub async fn send(executor: &dyn Executor, prepared: Prepared) -> Result<Include
     let id = match executor.execute(prepared).await {
         Ok(id) => id,
         Err(ExecutorError::Rejected) => {
-            anyhow::bail!("rejected on the hardware wallet; nothing was broadcast")
+            anyhow::bail!("declined on the signer; nothing was broadcast")
         }
         Err(error) => return Err(error.into()),
     };

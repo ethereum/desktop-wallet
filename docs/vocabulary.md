@@ -10,12 +10,12 @@ A BIP39 seed phrase.
 
 A user-facing collection of **signers**, **executors**, and **vaults**.
 Used to manage and group balances, transactions, history, and other related data.
-A profile points at a **mnemonic**, or a hardware wallet holding one, and a profile index, the hardened BIP-44 account in `m/44'/60'/<profileIndex>'/…`, and never stores the phrase.
+A profile points at a **mnemonic**, or an external signer holding one, and a profile index, the hardened BIP-44 account in `m/44'/60'/<profileIndex>'/…`, and never stores the phrase.
 
 Example:
 
 - An EOA: a **signer** for its key, an **executor** to send from it, and a **vault** for its balance.
-- A hardware wallet: the same three, with the **signer** on the device.
+- An external signer, such as a phone: the same three, with the **signer** keeping its key outside the wallet.
 - A stealth address the user received funds at: the same three, with the **signer** holding the key derived for that address.
 
 ## Signer

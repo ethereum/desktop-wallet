@@ -1,17 +1,34 @@
+use edw_signer::SignerSource;
+use edw_signer_external::ExternalSignerSource;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    external_signer::{ExternalSigner, ExternalSignerRecord},
-    mnemonic::{Mnemonic, MnemonicError, MnemonicRecord},
-};
+use crate::mnemonic::{Mnemonic, MnemonicError, MnemonicRecord};
 
-/// The secret material profiles derive from: recovery phrases and external signers.
-///
-/// Both share one index space.
+/// Recovery phrases and external signers share one index space.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Keyring {
     mnemonics: Vec<MnemonicRecord>,
     external_signers: Vec<ExternalSignerRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExternalSignerRecord {
+    pub index: u32,
+    pub signer: RegisteredSigner,
+}
+
+// Stored by position: append variants, and never reorder them or change their fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegisteredSigner {
+    Edw(ExternalSignerSource),
+}
+
+impl RegisteredSigner {
+    fn source(&self) -> Box<dyn SignerSource> {
+        match self {
+            Self::Edw(source) => Box::new(source.clone()),
+        }
+    }
 }
 
 impl Keyring {
@@ -37,38 +54,34 @@ impl Keyring {
             .find(|record| record.index == index)
     }
 
+    pub fn signer_source(&self, index: u32) -> Result<Box<dyn SignerSource>, MnemonicError> {
+        match self.external_signer(index) {
+            Some(record) => Ok(record.signer.source()),
+            None => Ok(Box::new(self.mnemonic(index)?.mnemonic()?)),
+        }
+    }
+
     /// The index the next stored phrase or signer will get.
     pub fn next_index(&self) -> Result<u32, MnemonicError> {
         let stored = self.mnemonics.len() + self.external_signers.len();
         u32::try_from(stored).map_err(|_| MnemonicError::TooMany)
     }
 
-    /// Errors if `signer`'s seed is already stored, as a signer or as a recovery phrase.
-    pub fn check_new_external_signer(&self, signer: &ExternalSigner) -> Result<(), MnemonicError> {
-        if let Some(existing) = self
-            .external_signers
-            .iter()
-            .find(|record| record.signer == *signer)
-        {
-            return Err(MnemonicError::DuplicateSigner {
-                index: existing.index,
-            });
-        }
-        let Some(identity) = signer.seed_identity() else {
-            return Ok(());
+    /// Needs the key of profile 0, whose first address identifies the seed.
+    pub fn add_external_signer(
+        &mut self,
+        signer: RegisteredSigner,
+    ) -> Result<ExternalSignerRecord, MnemonicError> {
+        self.check_new_seed(signer.source().as_ref())?;
+        let record = ExternalSignerRecord {
+            index: self.next_index()?,
+            signer,
         };
-        for record in &self.mnemonics {
-            if record.mnemonic()?.standard_address(0, 0)?.address() == identity {
-                return Err(MnemonicError::DuplicateSeed {
-                    index: record.index,
-                });
-            }
-        }
-        Ok(())
+        self.external_signers.push(record.clone());
+        Ok(record)
     }
 
-    /// Errors if `phrase`'s seed is already stored, as a phrase or as an external signer.
-    pub fn check_new_mnemonic(&self, phrase: &str) -> Result<(), MnemonicError> {
+    pub fn add_mnemonic(&mut self, phrase: &str) -> Result<MnemonicRecord, MnemonicError> {
         let mnemonic = Mnemonic::parse(phrase)?;
         let normalized = mnemonic.phrase();
         if let Some(existing) = self
@@ -80,38 +93,7 @@ impl Keyring {
                 index: existing.index,
             });
         }
-        let identity = mnemonic.standard_address(0, 0)?.address();
-        if let Some(existing) = self
-            .external_signers
-            .iter()
-            .find(|record| record.signer.seed_identity() == Some(identity))
-        {
-            return Err(MnemonicError::DuplicateSeed {
-                index: existing.index,
-            });
-        }
-        Ok(())
-    }
-
-    /// Stores `signer`. Errors as [`Self::check_new_external_signer`].
-    #[expect(unreachable_code, reason = "`ExternalSigner` has no variants yet")]
-    pub fn add_external_signer(
-        &mut self,
-        signer: ExternalSigner,
-    ) -> Result<ExternalSignerRecord, MnemonicError> {
-        self.check_new_external_signer(&signer)?;
-        let record = ExternalSignerRecord {
-            index: self.next_index()?,
-            signer,
-        };
-        self.external_signers.push(record.clone());
-        Ok(record)
-    }
-
-    /// Stores `phrase`. Errors as [`Self::check_new_mnemonic`].
-    pub fn add_mnemonic(&mut self, phrase: &str) -> Result<MnemonicRecord, MnemonicError> {
-        let normalized = Mnemonic::parse(phrase)?.phrase();
-        self.check_new_mnemonic(&normalized)?;
+        self.check_new_seed(&mnemonic)?;
         let record = MnemonicRecord {
             index: self.next_index()?,
             phrase: normalized.to_string(),
@@ -119,11 +101,22 @@ impl Keyring {
         self.mnemonics.push(record.clone());
         Ok(record)
     }
+
+    fn check_new_seed(&self, source: &dyn SignerSource) -> Result<(), MnemonicError> {
+        let identity = source.standard_address(0, 0)?;
+        for index in 0..self.next_index()? {
+            if self.signer_source(index)?.standard_address(0, 0)? == identity {
+                return Err(MnemonicError::DuplicateSeed { index });
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::external_signer;
 
     const FIXTURE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -135,5 +128,40 @@ mod tests {
         let error = keyring.add_mnemonic(FIXTURE).unwrap_err();
 
         assert!(matches!(error, MnemonicError::DuplicatePhrase { index: 0 }));
+    }
+
+    #[test]
+    fn the_signer_of_a_stored_phrase_is_refused() {
+        let mut keyring = Keyring::default();
+        keyring.add_mnemonic(FIXTURE).unwrap();
+
+        let error = keyring
+            .add_external_signer(external_signer(FIXTURE, 0))
+            .unwrap_err();
+
+        assert!(matches!(error, MnemonicError::DuplicateSeed { index: 0 }));
+    }
+
+    #[test]
+    fn the_phrase_of_a_stored_signer_is_refused() {
+        let mut keyring = Keyring::default();
+        keyring
+            .add_external_signer(external_signer(FIXTURE, 0))
+            .unwrap();
+
+        let error = keyring.add_mnemonic(FIXTURE).unwrap_err();
+
+        assert!(matches!(error, MnemonicError::DuplicateSeed { index: 0 }));
+    }
+
+    #[test]
+    fn a_signer_without_the_key_of_profile_0_is_refused() {
+        let mut keyring = Keyring::default();
+
+        let error = keyring
+            .add_external_signer(external_signer(FIXTURE, 1))
+            .unwrap_err();
+
+        assert!(matches!(error, MnemonicError::SignerSource(_)));
     }
 }
