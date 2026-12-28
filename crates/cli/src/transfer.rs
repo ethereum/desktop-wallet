@@ -164,6 +164,12 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
     }
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, input).await?;
+    ensure_phrase(
+        &instance,
+        &profile,
+        "and sending without one is not implemented yet",
+    )
+    .await?;
     let from = required(
         args.from.as_deref(),
         input,
@@ -192,12 +198,6 @@ pub async fn run(global: &GlobalArgs, args: &TransferArgs) -> Result<(), anyhow:
     let endpoint = instance.rpc().await?;
     let mut announce_call = None;
     let to = if stealth {
-        ensure_phrase(
-            &instance,
-            &profile,
-            "and sending to a stealth address without one is not implemented yet",
-        )
-        .await?;
         let (stealth_recipient, stealth_announce_call) =
             generate_stealth_address_and_announcement(&instance, endpoint.as_ref(), &to).await?;
         announce_call = Some(stealth_announce_call);

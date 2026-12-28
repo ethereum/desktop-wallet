@@ -20,9 +20,7 @@ use crate::{
     failure,
     global_args::GlobalArgs,
     input::Input,
-    profile::{
-        ProfileSummary, first_address_vault, key_of, prompt_profile_name, selector_of, try_scan,
-    },
+    profile::{ProfileSummary, add_used_address_vaults, key_of, prompt_profile_name, selector_of},
     report::Report,
     secret_file,
 };
@@ -84,11 +82,7 @@ impl ImportArgs {
         eprintln!("Recovery phrase entered; importing profile...");
         let name = prompt_profile_name(self.name.clone(), input)?;
         let (_, profile) = instance.import_profile(phrase, self.index, name).await?;
-        let vaults = match try_scan(instance, &profile).await {
-            Some(proposed) if !proposed.is_empty() => proposed,
-            _ => first_address_vault(instance, &profile).await?,
-        };
-        let added = instance.add_address_vaults(&profile, vaults).await?;
+        let added = add_used_address_vaults(instance, &profile).await?;
         Ok(Imported { profile, added })
     }
 
