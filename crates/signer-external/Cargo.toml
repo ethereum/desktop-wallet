@@ -23,6 +23,7 @@ edw-executor.workspace = true
 edw-executor-simple.workspace = true
 edw-network.workspace = true
 edw-primitives.workspace = true
+edw-signer-responder.workspace = true
 kohaku-fork-kit.workspace = true
 tokio.workspace = true
 

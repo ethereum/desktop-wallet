@@ -143,7 +143,7 @@ async fn a_high_s_signature_is_returned_in_the_form_ethereum_accepts() {
 
 #[tokio::test]
 async fn a_bare_hash_is_not_signed() {
-    let external = Arc::new(TestSigner::new(1));
+    let external = Arc::new(TestSigner::default());
     let signer = ExternalSigner::new(key().address(), external.clone());
     assert!(matches!(
         signer.sign_hash(&B256::ZERO).await,
@@ -154,7 +154,7 @@ async fn a_bare_hash_is_not_signed() {
 
 #[tokio::test]
 async fn a_transaction_is_signed_by_the_paired_key() {
-    let signature = signer(TestSigner::new(1))
+    let signature = signer(TestSigner::default())
         .sign_transaction(&mut transaction(1))
         .await;
     assert!(signature.is_ok());
@@ -167,7 +167,7 @@ async fn an_authorization_is_signed_by_the_paired_key() {
         address: Address::repeat_byte(1),
         nonce: 0,
     };
-    let signature = signer(TestSigner::new(1))
+    let signature = signer(TestSigner::default())
         .sign_authorization(&authorization)
         .await;
     assert!(signature.is_ok());
@@ -183,7 +183,7 @@ async fn a_paired_signer_signs_transfers_that_are_mined() -> Result<(), Box<dyn 
     let provider = fork.provider();
     let endpoint: Arc<dyn NetworkEndpoint> = Arc::new(SimpleNetworkEndpoint::new(provider.clone()));
 
-    let external = Arc::new(TestSigner::new(fork.chain_id()));
+    let external = Arc::new(TestSigner::default());
     let address = pair(&[0], external.as_ref()).await?.seed_identity();
     fork.fund(address, U256::from(1_000_000_000_000_000_000_u64))
         .await?;

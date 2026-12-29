@@ -2754,6 +2754,7 @@ dependencies = [
  "edw-primitives",
  "edw-signer",
  "edw-signer-protocol",
+ "edw-signer-responder",
  "kohaku-fork-kit",
  "serde",
  "thiserror 2.0.21",
@@ -2788,6 +2789,23 @@ dependencies = [
  "bip39",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "edw-signer-responder"
+version = "0.0.1"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-signer",
+ "alloy-signer-local",
+ "bip32",
+ "bip39",
+ "edw-primitives",
+ "edw-signer-protocol",
+ "serde",
  "thiserror 2.0.21",
 ]
 

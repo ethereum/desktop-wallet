@@ -12,6 +12,7 @@ crates/signer              # edw-signer: the EcdsaSigner and SignerSource traits
 crates/signer-private-key  # edw-signer-private-key: an EcdsaSigner over a local private key
 crates/signer-external     # edw-signer-external: an EcdsaSigner whose keys are outside the wallet, over a Transport
 crates/signer-protocol     # edw-signer-protocol: the messages the wallet and an external signer exchange
+crates/signer-responder    # edw-signer-responder: checks and answers those messages on the external signer
 crates/signer-ledger       # edw-signer-ledger: an EcdsaSigner on a Ledger running EDW Signer
 crates/executor            # edw-executor: the Executor trait
 crates/executor-simple     # edw-executor-simple: an Executor for an address delegated to SimpleDelegate
