@@ -14,6 +14,7 @@ edw-erc20 = { workspace = true }
 edw-executor = { workspace = true }
 edw-network = { workspace = true }
 edw-primitives = { workspace = true }
+edw-qr = { workspace = true }
 edw-signer = { workspace = true }
 edw-signer-external = { workspace = true }
 edw-store = { workspace = true }

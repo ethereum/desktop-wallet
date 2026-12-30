@@ -19,6 +19,7 @@ pkgs.mkShell {
     just
     nodejs_24
     pnpm_11
+    rustPlatform.bindgenHook
   ];
 
   shellHook = ''

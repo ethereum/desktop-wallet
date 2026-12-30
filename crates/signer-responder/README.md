@@ -23,4 +23,4 @@ fn answer(request: &[u8], approved: bool) -> Result<Vec<u8>, RequestError> {
 }
 ```
 
-`examples/signer.rs` answers requests from the terminal, to try `edw profile pair` without an external signer. Use a recovery phrase made for testing.
+`examples/signer.rs` answers a request at the terminal, to try `edw profile pair` without an external signer. Take a picture of each code with a phone and hold it up to the camera. Use a recovery phrase made for testing.
