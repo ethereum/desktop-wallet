@@ -12,6 +12,7 @@ members = [
     "signer-external",
     "signer-private-key", 
     "signer-protocol",
+    "signer-responder",
     "store", 
     "store-redb", 
     "vault", 
@@ -32,6 +33,7 @@ edw-signer = {path = "signer/"}
 edw-signer-external = { path = "signer-external/" }
 edw-signer-private-key = { path = "signer-private-key/" }
 edw-signer-protocol = { path = "signer-protocol/" }
+edw-signer-responder = { path = "signer-responder/" }
 edw-store = { path = "store/" }
 edw-store-redb = { path = "store-redb/" }
 edw-vault = {path = "vault/"}

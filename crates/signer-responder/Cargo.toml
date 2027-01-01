@@ -1,0 +1,22 @@
+[package]
+name = "edw-signer-responder"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+alloy-consensus.workspace = true
+alloy-eips.workspace = true
+alloy-primitives = { workspace = true, features = ["k256"] }
+alloy-signer.workspace = true
+alloy-signer-local.workspace = true
+bip32.workspace = true
+edw-primitives.workspace = true
+edw-signer-protocol.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+bip39.workspace = true
+
+[lints]
+workspace = true
