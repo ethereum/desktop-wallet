@@ -25,6 +25,7 @@ in
       cmake
       perl
       pkg-config
+      rustPlatform.bindgenHook
     ];
 
     meta = {

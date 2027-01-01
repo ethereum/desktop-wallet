@@ -1,24 +1,20 @@
-//! `cargo run -p edw-signer-responder --example signer -- <phrase file> <reply file>`
+//! `cargo run -p edw-signer-responder --example signer -- <phrase file>`
 
 use std::{env, error::Error, fs, io};
 
 use edw_signer_responder::{Action, PendingRequest, RequestError, seed_identity};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut args = env::args().skip(1);
-    let phrase_file = args.next().ok_or("pass a phrase file")?;
-    let reply_file = args.next().ok_or("pass a reply file")?;
+    let phrase_file = env::args().nth(1).ok_or("pass a phrase file")?;
     let seed = bip39::Mnemonic::parse(fs::read_to_string(phrase_file)?.trim())?.to_seed("");
 
-    eprintln!("Paste the request:");
-    let mut request = String::new();
-    io::stdin().read_line(&mut request)?;
+    eprintln!("Hold the request up to the camera.");
+    let request = edw_qr::scan()?;
     let reply = answer(request.as_bytes(), &seed).or_else(|error| {
         eprintln!("Refused: {error}");
         error.reply().ok_or(error)
     })?;
-    fs::write(&reply_file, reply)?;
-    eprintln!("Wrote the reply to {reply_file}.");
+    println!("{}", edw_qr::render(&reply)?);
     Ok(())
 }
 

@@ -13,5 +13,6 @@ pkgs.mkShell {
 
     foundry
     alto
+    rustPlatform.bindgenHook
   ];
 }

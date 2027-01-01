@@ -17,6 +17,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 bip39.workspace = true
+edw-qr.workspace = true
 
 [lints]
 workspace = true

@@ -1,10 +1,6 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
-
 use clap::Args;
 use edw_core::keyring::RegisteredSigner;
+use edw_qr::QrError;
 use edw_signer_external::{ExternalSignerError, Transport, pair};
 
 use crate::{
@@ -19,12 +15,9 @@ pub struct PairArgs {
     /// A name to select the profile by. Prompted for at a terminal.
     #[arg(long)]
     name: Option<String>,
-    /// Read the signer's reply from this file, once you have saved it there.
-    #[arg(long, value_name = "PATH")]
-    reply_file: PathBuf,
 }
 
-struct ReplyFile<'a>(&'a Path);
+struct QrCodes;
 
 impl PairArgs {
     pub async fn run(&self, global: &GlobalArgs) -> Result<(), anyhow::Error> {
@@ -35,7 +28,7 @@ impl PairArgs {
         let instance = global.open().await?;
         let name = prompt_profile_name(self.name.clone(), input)?;
         instance.check_external_profile_name(name.clone()).await?;
-        let pairing = pair(&[0], &ReplyFile(&self.reply_file)).await?;
+        let pairing = pair(&[0], &QrCodes).await?;
 
         eprintln!(
             "The first address of this seed is {}.",
@@ -55,21 +48,17 @@ impl PairArgs {
 }
 
 #[async_trait::async_trait]
-impl Transport for ReplyFile<'_> {
+impl Transport for QrCodes {
     async fn exchange(&self, request: &[u8]) -> Result<Vec<u8>, ExternalSignerError> {
-        eprintln!("Give this request to the external signer:");
-        eprintln!();
-        eprintln!("{}", String::from_utf8_lossy(request));
-        eprintln!();
-        let path = self.0.display();
-        loop {
-            Input::Terminal
-                .line(&format!("Save its reply to {path}, then press Enter. "))
-                .map_err(|error| ExternalSignerError::Transport(error.into()))?;
-            match fs::read(self.0) {
-                Ok(reply) => return Ok(reply),
-                Err(error) => eprintln!("Could not read {path}: {error}"),
-            }
-        }
+        let code = edw_qr::render(request).map_err(transport_error)?;
+        eprintln!("Scan this code with the external signer:\n\n{code}\n");
+        Input::Terminal
+            .line("Press Enter, then hold the signer's reply up to the camera. ")
+            .map_err(|error| ExternalSignerError::Transport(error.into()))?;
+        Ok(edw_qr::scan().map_err(transport_error)?.into_bytes())
     }
+}
+
+fn transport_error(error: QrError) -> ExternalSignerError {
+    ExternalSignerError::Transport(error.into())
 }

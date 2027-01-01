@@ -1,0 +1,13 @@
+[package]
+name = "edw-qr"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+nokhwa = { version = "0.10", features = ["input-native"] }
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+rxing = { version = "0.9", default-features = false, features = ["decoders", "encoding_rs", "qrcode"] }
+thiserror.workspace = true
+
+[lints]
+workspace = true
