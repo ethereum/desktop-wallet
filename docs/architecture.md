@@ -28,6 +28,7 @@ crates/store-redb          # edw-store-redb: the redb backend for edw-store
 crates/core                # edw-core: keyring, profiles, assets, balances, broadcast; no UI dependencies
 crates/cli                 # edw-cli: inputs and outputs only
 crates/bin                 # edw: the binary
+signer-app/                # an Android app that keeps a seed for an external signer; its own workspace
 contracts/                 # Solidity (SimpleDelegate) and its Foundry tests
 docs/                      # this specification
 ```

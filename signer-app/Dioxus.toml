@@ -1,0 +1,10 @@
+[application]
+android_main_activity = "MainActivity.kt"
+android_manifest = "AndroidManifest.xml"
+android_min_sdk_version = 31
+
+[bundle]
+identifier = "org.ethereum.edw.signer"
+
+[android]
+min_sdk = 31

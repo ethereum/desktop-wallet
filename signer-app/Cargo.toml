@@ -1,0 +1,31 @@
+[package]
+name = "edw-signer-app"
+version = "0.0.1"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+bip39 = { version = "2", features = ["rand", "zeroize"] }
+dioxus = { version = "0.7", features = ["mobile"] }
+edw-signer-responder = { path = "../crates/signer-responder" }
+jni = "0.21"
+ndk-context = "0.1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt"] }
+zeroize = "1"
+
+# Dioxus's devtools run code from any app on the phone that listens on port 8080.
+[profile.dev.package.dioxus-desktop]
+debug-assertions = false
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+panic = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+todo = "warn"
+missing_errors_doc = "allow"
+redundant_pub_crate = "deny"
