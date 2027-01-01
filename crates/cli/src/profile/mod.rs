@@ -8,14 +8,15 @@ use crate::{
     GlobalArgs, failure,
     input::{Choice, Input},
     profile::{
-        import::ImportArgs, list::ListArgs, new::NewArgs, rename::RenameArgs, rescan::RescanArgs,
-        reveal_phrase::RevealPhraseArgs,
+        import::ImportArgs, list::ListArgs, new::NewArgs, pair::PairArgs, rename::RenameArgs,
+        rescan::RescanArgs, reveal_phrase::RevealPhraseArgs,
     },
 };
 
 mod import;
 mod list;
 mod new;
+mod pair;
 mod rename;
 mod rescan;
 mod reveal_phrase;
@@ -28,6 +29,8 @@ pub enum Command {
     New(NewArgs),
     /// Create a profile from an existing recovery phrase.
     Import(ImportArgs),
+    /// Pair an external signer, such as an offline phone, as a new profile.
+    Pair(PairArgs),
     /// Scan a profile's addresses again and add an address vault for each one it is missing.
     Rescan(RescanArgs),
     /// Set or clear a profile's optional name.
@@ -75,6 +78,7 @@ impl Command {
             Self::List(args) => args.run(global).await,
             Self::New(args) => args.run(global).await,
             Self::Import(args) => args.run(global).await,
+            Self::Pair(args) => args.run(global).await,
             Self::Rescan(args) => args.run(global).await,
             Self::Rename(args) => args.run(global).await,
             Self::RevealPhrase(args) => args.run(global).await,
@@ -158,6 +162,17 @@ impl ProfileArg {
             }
         }
     }
+}
+
+async fn add_used_address_vaults(
+    instance: &Instance,
+    profile: &ProfileRecord,
+) -> Result<Vec<AddressVaultRecord>, anyhow::Error> {
+    let vaults = match try_scan(instance, profile).await {
+        Some(proposed) if !proposed.is_empty() => proposed,
+        _ => first_address_vault(instance, profile).await?,
+    };
+    Ok(instance.add_address_vaults(profile, vaults).await?)
 }
 
 /// The address vaults to add to a new profile with no known used addresses.

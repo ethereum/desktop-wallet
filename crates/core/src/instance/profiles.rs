@@ -85,6 +85,15 @@ impl Instance {
         Ok(profile)
     }
 
+    pub async fn check_external_profile_name(
+        &self,
+        name: Option<String>,
+    ) -> Result<(), InstanceError> {
+        let index = self.keyring().await?.next_index()?;
+        ProfileRecord::new(index, 0, name).check_unique_name(&self.profiles().await?)?;
+        Ok(())
+    }
+
     pub async fn has_recovery_phrase(
         &self,
         profile: &ProfileRecord,

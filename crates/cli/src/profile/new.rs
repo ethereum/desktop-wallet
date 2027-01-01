@@ -12,8 +12,8 @@ use crate::{
     global_args::GlobalArgs,
     input::{Choice, Input},
     profile::{
-        ProfileSummary, first_address_vault, phrase_profiles, prompt_profile_name, selector_of,
-        try_scan,
+        ProfileSummary, add_used_address_vaults, first_address_vault, phrase_profiles,
+        prompt_profile_name, selector_of,
     },
     report::Report,
     spend::ensure_phrase,
@@ -86,16 +86,12 @@ impl NewArgs {
             profile
         };
         // A new phrase has never been used, but another wallet may have used a stored one.
-        let scan = if shared.is_some() {
-            try_scan(&instance, &profile).await
+        if shared.is_some() {
+            add_used_address_vaults(&instance, &profile).await?;
         } else {
-            None
-        };
-        let vaults = match scan {
-            Some(proposed) if !proposed.is_empty() => proposed,
-            _ => first_address_vault(&instance, &profile).await?,
-        };
-        instance.add_address_vaults(&profile, vaults).await?;
+            let vaults = first_address_vault(&instance, &profile).await?;
+            instance.add_address_vaults(&profile, vaults).await?;
+        }
         NewReport {
             profile: ProfileSummary::new(&profile),
             new_phrase: shared.is_none(),

@@ -111,7 +111,7 @@ impl Input {
         self.record(words, false);
     }
 
-    fn line(self, label: &str) -> anyhow::Result<Option<String>> {
+    pub fn line(self, label: &str) -> anyhow::Result<Option<String>> {
         match self {
             Self::Disabled => return Ok(None),
             Self::Terminal => {

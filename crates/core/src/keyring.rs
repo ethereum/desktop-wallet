@@ -115,6 +115,8 @@ impl Keyring {
 
 #[cfg(test)]
 mod tests {
+    use alloy_primitives::hex;
+
     use super::*;
     use crate::test_support::external_signer;
 
@@ -163,5 +165,19 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(error, MnemonicError::SignerSource(_)));
+    }
+
+    #[test]
+    fn a_keyring_saved_with_an_external_signer_still_opens() {
+        let saved = hex!(
+            "00010000149858effd232b4033e47d90003d41ec34ecaeda9401006f787075623644436f43705375515a42326a6177716e474d455053363365504b576b77575048345455343551374c505857754e6438544d7456785272676a744573687571704b336d6468615748504673426e67683547465a614d36736933795a64557354386464594d3350776e415474"
+        );
+
+        let keyring: Keyring = postcard::from_bytes(&saved).unwrap();
+
+        assert_eq!(
+            keyring.external_signer(0).unwrap().signer,
+            external_signer(FIXTURE, 0)
+        );
     }
 }

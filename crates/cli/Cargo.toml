@@ -7,6 +7,7 @@ edition = "2024"
 clap = { version = "4.6.6", features = ["derive", "env"] }
 
 alloy-primitives = { workspace = true }
+async-trait = { workspace = true }
 clap-verbosity-flag = { workspace = true }
 edw-core = { workspace = true }
 edw-erc20 = { workspace = true }
@@ -14,6 +15,7 @@ edw-executor = { workspace = true }
 edw-network = { workspace = true }
 edw-primitives = { workspace = true }
 edw-signer = { workspace = true }
+edw-signer-external = { workspace = true }
 edw-store = { workspace = true }
 edw-vault = { workspace = true }
 edw-vault-address = { workspace = true }

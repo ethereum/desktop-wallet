@@ -21,6 +21,7 @@ edw network bundler remove --url <url> # removes a URL. Refuses to remove the la
 edw profile list # lists all configured profiles
 edw profile new [--name NAME] [--new-phrase | --phrase-of PROFILE] # creates a new profile; on a new phrase, with an address vault for its first address, else like import
 edw profile import [--name NAME] [--phrase-file PATH] # imports a profile from a mnemonic, with an address vault for each address up to the last used one (or the first, if none is used or the scan fails)
+edw profile pair --reply-file PATH [--name NAME] # pairs an external signer as a new profile, with address vaults like import. Prints a request for the signer, reads its reply from PATH, then asks you to compare an address on both screens. The profile can receive but not send yet, and this wallet then refuses to import the seed's recovery phrase
 edw profile rescan [-p PROFILE] # scans a profile's addresses again and adds an address vault for each one it is missing
 edw profile rename <new-name> [-p PROFILE] # sets a profile's name, or clears it with `-`
 edw profile reveal-phrase [-p PROFILE] # shows a profile's recovery phrase, at a terminal only
