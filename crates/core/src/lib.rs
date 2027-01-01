@@ -2,7 +2,6 @@ pub mod asset;
 pub mod balance;
 pub mod bundler;
 pub mod derived_address;
-pub mod external_signer;
 pub mod fs;
 pub mod instance;
 pub mod keyring;

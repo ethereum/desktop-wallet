@@ -1,3 +1,3 @@
 # edw-signer
 
-Common trait for Ethereum signers.
+Common traits for Ethereum signers and the keys behind them.

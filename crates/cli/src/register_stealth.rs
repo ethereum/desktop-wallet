@@ -69,12 +69,7 @@ pub async fn run(global: &GlobalArgs, args: &RegisterStealthArgs) -> Result<(), 
     }
     let instance = global.open().await?;
     let profile = args.profile.resolve(&instance, input).await?;
-    ensure_phrase(
-        &instance,
-        &profile,
-        "and stealth keys come from a recovery phrase",
-    )
-    .await?;
+    ensure_phrase(&instance, &profile, "and stealth keys come from one").await?;
     let deployment = deployment(instance.network()).ok_or_else(|| {
         failure::usage(format!(
             "{} has no known stealth registry",

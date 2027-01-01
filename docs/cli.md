@@ -21,7 +21,7 @@ edw network bundler remove --url <url> # removes a URL. Refuses to remove the la
 edw profile list # lists all configured profiles
 edw profile new [--name NAME] [--new-phrase | --phrase-of PROFILE] # creates a new profile; on a new phrase, with an address vault for its first address, else like import
 edw profile import [--name NAME] [--phrase-file PATH] # imports a profile from a mnemonic, with an address vault for each address up to the last used one (or the first, if none is used or the scan fails)
-edw profile rescan [-p PROFILE] # scans a profile's addresses again and adds an address vault for each one it is missing. For a hardware wallet profile, the addresses come from the device
+edw profile rescan [-p PROFILE] # scans a profile's addresses again and adds an address vault for each one it is missing
 edw profile rename <new-name> [-p PROFILE] # sets a profile's name, or clears it with `-`
 edw profile reveal-phrase [-p PROFILE] # shows a profile's recovery phrase, at a terminal only
 
@@ -45,7 +45,7 @@ The session, password included, is a plaintext file under `$XDG_RUNTIME_DIR/edw`
 
 ## Transfer
 
-`transfer` moves ETH or a tracked ERC-20 from an account. At a terminal it asks for anything left off the command line, offering a list where the choices are known, then waits for an explicit yes before broadcasting. After a successful run that asked for anything, stderr shows the command with each answer as a flag, after `With your answers as flags:`. It never includes a recovery phrase or `--yes`, so running it still asks before broadcasting, and the network is still the one chosen at unlock. `--non-interactive` asks for nothing; broadcasting also requires `--yes`. `--dry-run` never broadcasts and does not need `--yes`. From a hardware wallet profile, `transfer` connects to the device only after that yes. A rejection on the device fails the command with nothing broadcast.
+`transfer` moves ETH or a tracked ERC-20 from an account. At a terminal it asks for anything left off the command line, offering a list where the choices are known, then waits for an explicit yes before broadcasting. After a successful run that asked for anything, stderr shows the command with each answer as a flag, after `With your answers as flags:`. It never includes a recovery phrase or `--yes`, so running it still asks before broadcasting, and the network is still the one chosen at unlock. `--non-interactive` asks for nothing; broadcasting also requires `--yes`. `--dry-run` never broadcasts and does not need `--yes`.
 
 `--asset` takes a symbol, case insensitive, or the token's address. Without it, `transfer` offers the profile's tracked assets at a terminal, and uses ETH anywhere else.
 
@@ -55,7 +55,7 @@ The delegate is `Simple7702Account` at `0xe6Cae83BdE06E4c305530e199D7217f4280855
 
 ## Receive
 
-`receive` prints the next standard address that this profile has not handed out and that has no nonce, code, or ETH, then stores it. For a hardware wallet profile, the addresses are read from the device without a prompt. `--peek` prints the same address and writes nothing.
+`receive` prints the next standard address that this profile has not handed out and that has no nonce, code, or ETH, then stores it. `--peek` prints the same address and writes nothing.
 
 `receive --stealth` prints the profile's ERC-8441 stealth meta address as `st:eth:0x` followed by its hex. A sender uses this material to generate a new stealth address to send funds to.
 
@@ -93,7 +93,7 @@ Logs go to stderr at `warn` by default. `RUST_LOG`, when set, takes precedence o
 | Code | Class | When |
 |---|---|---|
 | 0 | | the command succeeded, or a confirmation was declined at the prompt |
-| 1 | `other` | any failure not listed below, including a value the wallet core rejects, such as an unknown profile name, an unreachable RPC endpoint or bundler, a transaction rejected on a hardware wallet, or a reverted transaction |
+| 1 | `other` | any failure not listed below, including a value the wallet core rejects, such as an unknown profile name, an unreachable RPC endpoint or bundler, a transaction declined on the signer, or a reverted transaction |
 | 2 | `usage` | an argument the CLI rejects itself, such as a missing flag, a malformed address, or an unusable phrase file |
 | 3 | `locked` | no session or password to open the wallet with, or a wrong password |
 

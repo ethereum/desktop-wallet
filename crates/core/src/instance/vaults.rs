@@ -7,7 +7,7 @@ use kohaku_stealth::scheme3::Account;
 
 use super::{Instance, InstanceError, keys};
 use crate::{
-    mnemonic::{Mnemonic, MnemonicError},
+    mnemonic::{Mnemonic, MnemonicError, scan::scan_standard_eoas},
     profile::ProfileRecord,
     stealth::deployment,
     vault::{AddressVaultRecord, ProfileVault, StealthVaultRecord},
@@ -61,11 +61,9 @@ impl Instance {
         profile: &ProfileRecord,
     ) -> Result<Vec<AddressVaultRecord>, InstanceError> {
         let endpoint = self.rpc().await?;
-        let scanned = self
-            .mnemonic(profile)
-            .await?
-            .scan_standard_eoas(profile.profile_index, endpoint.as_ref())
-            .await?;
+        let source = self.signer_source(profile).await?;
+        let scanned =
+            scan_standard_eoas(source.as_ref(), profile.profile_index, endpoint.as_ref()).await?;
 
         let stored = self.address_vault_records(profile).await?;
         Ok(scanned
@@ -163,8 +161,6 @@ impl Instance {
         Ok(v)
     }
 
-    /// Builds `profile`'s stealth vault, or `None` where the network has no stealth deployment.
-    ///
     /// If `record` is None, creates a new stealth vault for the chain's stealth contract deployment.
     async fn build_stealth_vault(
         &self,
@@ -175,6 +171,9 @@ impl Instance {
         let Some(deployment) = deployment(&self.network) else {
             return Ok(None);
         };
+        if !self.has_recovery_phrase(profile).await? {
+            return Ok(None);
+        }
         let recovery_phrase = self.recovery_phrase(profile).await?;
         let mnemonic = Mnemonic::parse(&recovery_phrase)?;
         let secret = mnemonic.stealth_secret_scheme_3(profile.profile_index)?;
@@ -194,10 +193,12 @@ fn has_index(records: &[AddressVaultRecord], index: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::Address;
+    use alloy_transport::mock::Asserter;
+    use edw_network::test_support::mocked_provider;
     use edw_primitives::NetworkId;
 
     use super::*;
-    use crate::derived_address::DerivedAddress;
+    use crate::{derived_address::DerivedAddress, test_support::external_signer};
 
     fn record(index: u8) -> AddressVaultRecord {
         AddressVaultRecord {
@@ -247,5 +248,22 @@ mod tests {
         assert_eq!(added, vaults);
         let stored = instance.address_vault_records(&profile).await.unwrap();
         assert_eq!(stored, vaults);
+    }
+
+    #[tokio::test]
+    async fn an_external_profile_has_no_stealth_vault() {
+        let instance = Instance::in_memory(NetworkId(1))
+            .await
+            .with_endpoint(mocked_provider(&Asserter::new()));
+        let source = external_signer(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            0,
+        );
+        let profile = instance
+            .import_external_profile(source, None)
+            .await
+            .unwrap();
+
+        assert!(instance.stealth_vault(&profile).await.unwrap().is_none());
     }
 }

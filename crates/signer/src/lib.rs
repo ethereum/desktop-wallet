@@ -1,8 +1,10 @@
 #![doc = include_str!("../README.md")]
 
 pub use ecdsa::EcdsaSigner;
+pub use signer_source::SignerSource;
 
 mod ecdsa;
+mod signer_source;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SignerError {

@@ -1,13 +1,13 @@
 use std::{fmt, str::FromStr};
 
+use alloy_primitives::Address;
 use alloy_signer::k256::ecdsa::SigningKey;
 use alloy_signer_local::PrivateKeySigner;
 use bip32::{DerivationPath, XPrv};
+use edw_signer::{SignerError, SignerSource};
 use kohaku_stealth::scheme3::{Account, MetaAddress, StealthSchemeError};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
-
-use crate::derived_address::DerivedAddress;
 
 pub mod scan;
 
@@ -43,14 +43,14 @@ pub enum MnemonicError {
     Unresolved(u32),
     #[error("this recovery phrase is already stored")]
     DuplicatePhrase { index: u32 },
-    #[error("this signer is already stored")]
-    DuplicateSigner { index: u32 },
-    #[error("this seed is already stored, as a hardware wallet or a recovery phrase")]
+    #[error("this seed is already stored")]
     DuplicateSeed { index: u32 },
-    #[error("keyring entry {0} is an external signer, not a recovery phrase")]
+    #[error("keyring entry {0} is not a recovery phrase")]
     NotAPhrase(u32),
     #[error("EOA scan exceeded {0} addresses without an unused gap")]
     ScanLimit(u32),
+    #[error(transparent)]
+    SignerSource(#[from] SignerError),
     #[error("network error: {0}")]
     Network(#[from] edw_network::endpoint::NetworkEndpointError),
     #[error("stealth scheme error: {0}")]
@@ -91,17 +91,6 @@ impl Mnemonic {
             "m/44'/{coin}'/{profile_index}'/0/{address_index}",
             coin = 60
         ))
-    }
-
-    /// Standard public address at `m/44'/60'/<profileIndex>'/0/<address_index>`.
-    pub fn standard_address(
-        &self,
-        address_index: u32,
-        profile_index: u32,
-    ) -> Result<DerivedAddress, MnemonicError> {
-        let key = self.standard_address_key(address_index, profile_index)?;
-        let address = PrivateKeySigner::from_signing_key(key).address();
-        Ok(DerivedAddress::new(address, address_index))
     }
 
     /// Stealth spending key at `m/44'/60'/<profileIndex>'/5564'/1'/0`.
@@ -148,6 +137,19 @@ impl Mnemonic {
         let path = DerivationPath::from_str(path).map_err(MnemonicError::Path)?;
         let xprv = XPrv::derive_from_path(seed, &path).map_err(MnemonicError::Derivation)?;
         SigningKey::from_slice(&xprv.to_bytes()).map_err(|_| MnemonicError::SigningKey)
+    }
+}
+
+impl SignerSource for Mnemonic {
+    fn standard_address(
+        &self,
+        address_index: u32,
+        profile_index: u32,
+    ) -> Result<Address, SignerError> {
+        let key = self
+            .standard_address_key(address_index, profile_index)
+            .map_err(SignerError::other)?;
+        Ok(PrivateKeySigner::from_signing_key(key).address())
     }
 }
 

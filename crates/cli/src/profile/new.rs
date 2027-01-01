@@ -53,12 +53,7 @@ impl NewArgs {
             None
         } else if let Some(selector) = &self.phrase_of {
             let profile = instance.profile(selector).await?;
-            ensure_phrase(
-                &instance,
-                &profile,
-                "which keeps its recovery phrase on the device",
-            )
-            .await?;
+            ensure_phrase(&instance, &profile, "so a new profile cannot share it").await?;
             Some(profile.mnemonic_index)
         } else {
             choose_phrase(&phrase_profiles(&instance).await?, input)?

@@ -1,11 +1,9 @@
-use std::future::Future;
-
 use edw_network::NetworkEndpoint;
 
 use super::{Instance, InstanceError, keys};
 use crate::{
     derived_address::DerivedAddress,
-    mnemonic::{Mnemonic, MnemonicError, scan::MAX_INDEX},
+    mnemonic::{MnemonicError, scan::MAX_INDEX},
     profile::ProfileRecord,
 };
 
@@ -19,42 +17,16 @@ impl Instance {
     pub async fn fresh_address(
         &self,
         profile: &ProfileRecord,
-        mnemonic: &Mnemonic,
         endpoint: &dyn NetworkEndpoint,
     ) -> Result<DerivedAddress, InstanceError> {
-        self.fresh_address_with(profile, endpoint, |index| async move {
-            Ok(mnemonic.standard_address(index, profile.profile_index)?)
-        })
-        .await
-    }
-
-    /// [`Self::fresh_address`] over the addresses `address_at` returns.
-    pub async fn fresh_address_with<E, A, AFut>(
-        &self,
-        profile: &ProfileRecord,
-        endpoint: &dyn NetworkEndpoint,
-        mut address_at: A,
-    ) -> Result<DerivedAddress, E>
-    where
-        E: From<InstanceError>,
-        A: FnMut(u32) -> AFut,
-        AFut: Future<Output = Result<DerivedAddress, E>>,
-    {
-        let mut index = self.next_fresh_index(profile).await?;
-        loop {
-            if index >= MAX_INDEX {
-                return Err(InstanceError::Mnemonic(MnemonicError::ScanLimit(MAX_INDEX)).into());
-            }
-            let address = address_at(index).await?;
-            if !endpoint
-                .has_activity(address.address())
-                .await
-                .map_err(InstanceError::from)?
-            {
+        let source = self.signer_source(profile).await?;
+        for index in self.next_fresh_index(profile).await?..MAX_INDEX {
+            let address = DerivedAddress::derive(source.as_ref(), index, profile.profile_index)?;
+            if !endpoint.has_activity(address.address()).await? {
                 return Ok(address);
             }
-            index = index.saturating_add(1);
         }
+        Err(MnemonicError::ScanLimit(MAX_INDEX).into())
     }
 
     /// The lowest index [`Self::commit_fresh_address`] has not recorded as handed out.
@@ -86,7 +58,7 @@ impl Instance {
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::{Address, Bytes, U64, U256};
+    use alloy_primitives::{Bytes, U64, U256};
     use alloy_transport::mock::Asserter;
     use edw_network::test_support::mocked_provider;
     use edw_primitives::NetworkId;
@@ -94,8 +66,9 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn the_fresh_address_is_the_first_source_address_without_activity() {
+    async fn the_fresh_address_is_the_first_address_without_activity() {
         let instance = Instance::in_memory(NetworkId(1337)).await;
+        let (_, profile) = instance.generate_profile(false, 0, None).await.unwrap();
         let mock = Asserter::new();
         mock.push_success(&U64::from(1)); // Address 0 has sent a transaction.
         mock.push_success(&U64::ZERO);
@@ -103,21 +76,11 @@ mod tests {
         mock.push_success(&U256::ZERO);
 
         let fresh = instance
-            .fresh_address_with(
-                &ProfileRecord::new(0, 0, None),
-                mocked_provider(&mock).as_ref(),
-                |index| async move {
-                    Ok::<_, InstanceError>(DerivedAddress::new(
-                        Address::with_last_byte(index as u8),
-                        index,
-                    ))
-                },
-            )
+            .fresh_address(&profile, mocked_provider(&mock).as_ref())
             .await
             .unwrap();
 
-        assert_eq!(fresh.index(), 1);
-        assert_eq!(fresh.address(), Address::with_last_byte(1));
+        assert_eq!(fresh, instance.standard_address(&profile, 1).await.unwrap());
         assert!(mock.read_q().is_empty());
     }
 }

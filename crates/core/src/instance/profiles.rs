@@ -1,10 +1,10 @@
+use edw_signer::SignerSource;
 use zeroize::Zeroizing;
 
 use super::{Instance, InstanceError, keys};
 use crate::{
     derived_address::DerivedAddress,
-    external_signer::{ExternalSigner, ExternalSignerRecord},
-    keyring::Keyring,
+    keyring::{Keyring, RegisteredSigner},
     mnemonic::{Mnemonic, MnemonicRecord},
     profile::{ProfileIndex, ProfileRecord},
 };
@@ -65,40 +65,45 @@ impl Instance {
         Ok((mnemonic, profile))
     }
 
-    /// Stores `signer` and creates exactly one profile on it, at `profile_index`.
-    ///
-    /// Checks the signer, then the profile name and index, so a profile that cannot be created
-    /// stores no signer.
+    /// Creates profile 0, paired with the external signer. If that fails, the signer is not stored.
     pub async fn import_external_profile(
         &self,
-        signer: ExternalSigner,
-        profile_index: u32,
+        signer: RegisteredSigner,
         name: Option<String>,
-    ) -> Result<(ExternalSignerRecord, ProfileRecord), InstanceError> {
+    ) -> Result<ProfileRecord, InstanceError> {
         let mut tx = self.store.begin_write().await?;
         let mut keyring: Keyring = tx.get(&keys::KEYRING).await?.unwrap_or_default();
         let mut profiles: ProfileIndex = tx.get(&keys::PROFILES).await?.unwrap_or_default();
 
         let signer = keyring.add_external_signer(signer)?;
-        let profile = profiles.create(signer.index, Some(profile_index), name)?;
+        let profile = profiles.create(signer.index, Some(0), name)?;
 
         tx.set(&keys::KEYRING, &keyring)?;
         tx.set(&keys::PROFILES, &profiles)?;
         self.seed_assets(&mut tx, &profile).await?;
         tx.commit().await?;
-        Ok((signer, profile))
+        Ok(profile)
     }
 
-    /// The external signer `profile` is on, or `None` when it is on a recovery phrase.
-    pub async fn external_signer(
+    pub async fn has_recovery_phrase(
         &self,
         profile: &ProfileRecord,
-    ) -> Result<Option<ExternalSignerRecord>, InstanceError> {
+    ) -> Result<bool, InstanceError> {
         Ok(self
             .keyring()
             .await?
             .external_signer(profile.mnemonic_index)
-            .cloned())
+            .is_none())
+    }
+
+    pub async fn signer_source(
+        &self,
+        profile: &ProfileRecord,
+    ) -> Result<Box<dyn SignerSource>, InstanceError> {
+        Ok(self
+            .keyring()
+            .await?
+            .signer_source(profile.mnemonic_index)?)
     }
 
     /// Creates a profile on stored mnemonic `mnemonic_index`, at `profile_index` or else at
@@ -134,30 +139,17 @@ impl Instance {
         Ok(profile)
     }
 
-    /// `profile`'s standard address at `m/44'/60'/x'/0/index`, derived from its recovery phrase.
-    ///
-    /// # Errors
-    /// Returns [`crate::mnemonic::MnemonicError::NotAPhrase`] for a profile on an external signer.
     pub async fn standard_address(
         &self,
         profile: &ProfileRecord,
         index: u32,
     ) -> Result<DerivedAddress, InstanceError> {
-        Ok(self
-            .mnemonic(profile)
-            .await?
-            .standard_address(index, profile.profile_index)?)
-    }
-
-    pub(super) async fn mnemonic(
-        &self,
-        profile: &ProfileRecord,
-    ) -> Result<Mnemonic, InstanceError> {
-        Ok(self
-            .keyring()
-            .await?
-            .mnemonic(profile.mnemonic_index)?
-            .mnemonic()?)
+        let source = self.signer_source(profile).await?;
+        Ok(DerivedAddress::derive(
+            source.as_ref(),
+            index,
+            profile.profile_index,
+        )?)
     }
 
     async fn keyring(&self) -> Result<Keyring, InstanceError> {
@@ -176,7 +168,7 @@ mod tests {
     use edw_primitives::NetworkId;
 
     use super::*;
-    use crate::{mnemonic::MnemonicError, profile::ProfileError};
+    use crate::{mnemonic::MnemonicError, profile::ProfileError, test_support::external_signer};
 
     const FIXTURE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const SECOND_FIXTURE: &str =
@@ -327,6 +319,46 @@ mod tests {
                 2
             )
         );
+    }
+
+    #[tokio::test]
+    async fn a_stored_signer_derives_the_addresses_of_its_seed() {
+        let instance = instance().await;
+        let profile = instance
+            .import_external_profile(external_signer(FIXTURE, 0), None)
+            .await
+            .unwrap();
+
+        let address = instance.standard_address(&profile, 1).await.unwrap();
+
+        // `cast wallet address --mnemonic <FIXTURE> --mnemonic-index 1`
+        assert_eq!(
+            address,
+            DerivedAddress::new(
+                alloy_primitives::address!("0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0"),
+                1
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn external_import_with_a_taken_name_stores_no_signer() {
+        let instance = instance().await;
+        instance.generate_profile(false, 0, None).await.unwrap();
+
+        let error = instance
+            .import_external_profile(external_signer(FIXTURE, 0), None)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            InstanceError::Profile(ProfileError::DuplicateName(_))
+        ));
+        assert!(matches!(
+            instance.add_profile(1, None, Some("probe".into())).await,
+            Err(InstanceError::Mnemonic(MnemonicError::Unresolved(1)))
+        ));
     }
 
     #[tokio::test]

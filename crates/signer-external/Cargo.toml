@@ -10,7 +10,7 @@ alloy-primitives = { workspace = true, features = ["getrandom", "k256"] }
 async-trait.workspace = true
 edw-signer.workspace = true
 edw-signer-protocol.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 
 [dev-dependencies]

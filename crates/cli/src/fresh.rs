@@ -8,7 +8,7 @@ use crate::{
     GlobalArgs,
     profile::ProfileArg,
     report::Report,
-    spend::{connect_seed_device, ensure_phrase, mnemonic},
+    spend::{ensure_phrase, mnemonic},
 };
 
 #[derive(Args, Debug)]
@@ -68,12 +68,7 @@ pub async fn run(global: &GlobalArgs, args: &ReceiveArgs) -> Result<(), anyhow::
     let input = global.input();
     let profile = args.profile.resolve(&instance, input).await?;
     if args.stealth {
-        ensure_phrase(
-            &instance,
-            &profile,
-            "and stealth keys come from a recovery phrase",
-        )
-        .await?;
+        ensure_phrase(&instance, &profile, "and stealth keys come from one").await?;
         let phrase = mnemonic(&instance, &profile).await?;
         let meta_address = phrase.stealth_meta_address_scheme_3(profile.profile_index)?;
         return StealthReceiveReport {
@@ -82,25 +77,8 @@ pub async fn run(global: &GlobalArgs, args: &ReceiveArgs) -> Result<(), anyhow::
         .emit(global.mode());
     }
     let endpoint = instance.rpc().await?;
-    let fresh = if let Some(external) = instance.external_signer(&profile).await? {
-        let device = &connect_seed_device(&external).await?;
-        eprintln!("Looking for a fresh address...");
-        instance
-            .fresh_address_with(&profile, endpoint.as_ref(), |index| async move {
-                Ok::<_, anyhow::Error>(
-                    device
-                        .standard_address(index, profile.profile_index)
-                        .await?,
-                )
-            })
-            .await?
-    } else {
-        let phrase = mnemonic(&instance, &profile).await?;
-        eprintln!("Looking for a fresh address...");
-        instance
-            .fresh_address(&profile, &phrase, endpoint.as_ref())
-            .await?
-    };
+    eprintln!("Looking for a fresh address...");
+    let fresh = instance.fresh_address(&profile, endpoint.as_ref()).await?;
     let stored = if args.peek {
         false
     } else {

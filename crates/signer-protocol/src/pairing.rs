@@ -62,7 +62,7 @@ impl Pairing {
                 return Err(PairingError::DuplicateProfile(key.index));
             }
             if key.index == 0 {
-                let derived = standard_address_zero(&key.xpub)?;
+                let derived = key.standard_address(0)?;
                 if derived != seed_identity {
                     return Err(PairingError::SeedIdentityMismatch {
                         expected: seed_identity,
@@ -110,6 +110,13 @@ impl ProfileKey {
     pub const fn index(&self) -> u32 {
         self.index
     }
+
+    /// The address at `m/44'/60'/<index>'/0/<address_index>`.
+    pub fn standard_address(&self, address_index: u32) -> Result<Address, PairingError> {
+        let external = self.xpub.derive_child(ChildNumber::new(0, false)?)?;
+        let key = external.derive_child(ChildNumber::new(address_index, false)?)?;
+        Ok(Address::from_public_key(key.public_key()))
+    }
 }
 
 impl TryFrom<ProfileKeyWire> for ProfileKey {
@@ -122,12 +129,6 @@ impl TryFrom<ProfileKeyWire> for ProfileKey {
         }
         Self::new(wire.index, XPub::try_from(key)?)
     }
-}
-
-fn standard_address_zero(account: &XPub) -> Result<Address, bip32::Error> {
-    let zero = ChildNumber::new(0, false)?;
-    let key = account.derive_child(zero)?.derive_child(zero)?;
-    Ok(Address::from_public_key(key.public_key()))
 }
 
 fn serialize_xpub<S: Serializer>(xpub: &XPub, serializer: S) -> Result<S::Ok, S::Error> {
